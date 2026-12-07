@@ -19,6 +19,13 @@ QUESTIONS = [
         "figures": [{"svg": "<svg viewBox=\"0 0 10 10\"><rect class=\"bg\" width=\"5\" height=\"5\"/><script>x()</script></svg>"}],
     },
     {
+        "id": "t-q4", "subject": "理論", "unit": "テスト単元", "source": "テスト 4", "order": 4,
+        "text": "次の文章のうち、誤っているものは、{{1}}である。",
+        "blanks": [{"label": "1", "choices": ["電圧の単位はボルトである。", "電流の単位はオームである。", "抵抗の単位はオームである。"],
+                    "answer": 1, "fixes": [None, "電流の単位はアンペアである。", None]}],
+        "explanation": "テスト。",
+    },
+    {
         "id": "t-q3", "subject": "電力", "unit": "テスト単元B", "source": "テスト 3", "order": 3, "bookmark": True,
         "text": "テスト問題 3 の答えは？",
         "blanks": [{"prompt": "答えは？", "choices": ["A", "B", "C", "D"], "answer": 3}],

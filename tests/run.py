@@ -82,7 +82,7 @@ def import_each_format(P):
     P.paste(F.questions_file())
     P.paste(F.cards_file())
     P.paste(F.calc_file())
-    assert P.counts() == [3, 1, 1], P.counts()
+    assert P.counts() == [4, 1, 1], P.counts()
     # bookmark: true は初回だけ、SVG の script は除去
     assert P.js("()=>store.d.bookmarks") == ["t-q3"]
     P.open("#/list"); P.pg.click('.qrow[data-id="t-q2"]'); P.pg.wait_for_timeout(300)
@@ -93,10 +93,10 @@ def import_each_format(P):
 @test
 def import_pack(P):
     P.paste(F.pack_file("パックA"))
-    assert P.counts() == [3, 1, 1], P.counts()
+    assert P.counts() == [4, 1, 1], P.counts()
     assert P.js("()=>store.d.ui.lastPack.title") == "パックA"
     P.paste(F.pack_file("パックB"))  # 同じ id は上書き（増えない）
-    assert P.counts() == [3, 1, 1]
+    assert P.counts() == [4, 1, 1]
 
 
 @test
@@ -126,7 +126,7 @@ def store_survives_quick_reload(P):
     P.js("()=>{ store.d.bookmarks.push('t-q1'); store.save(); }")  # 150ms 待たずに閉じる
     P.reload()
     assert "t-q1" in P.js("()=>store.d.bookmarks")
-    assert P.counts() == [3, 1, 1]
+    assert P.counts() == [4, 1, 1]
 
 
 @test
@@ -138,7 +138,7 @@ def backup_export_and_restore(P):
         P.pg.click('[data-act="export"]')
     path = dl.value.path()
     bk = json.load(open(path))
-    assert bk["format"] == "denken3-drill/backup-v1" and len(bk["data"]["questions"]) == 3
+    assert bk["format"] == "denken3-drill/backup-v1" and len(bk["data"]["questions"]) == 4
     P.pg.wait_for_timeout(300)
     assert P.js("()=>!!store.d.ui.lastBackup")
     P.pg.click('[data-act="reset-all"]'); P.pg.wait_for_timeout(400)
@@ -146,7 +146,7 @@ def backup_export_and_restore(P):
     P.open("#/settings")
     P.pg.set_input_files('[data-act="restore"]', path); P.pg.wait_for_timeout(600)
     P.reload()
-    assert P.counts() == [3, 1, 1]
+    assert P.counts() == [4, 1, 1]
     assert P.js("()=>store.d.progress['t-q1'].weak") is True
 
 
@@ -157,7 +157,7 @@ def reset_progress_keeps_data(P):
     P.open("#/settings")
     P.pg.click('[data-act="reset-progress"]'); P.pg.wait_for_timeout(300)
     assert P.js("()=>[Object.keys(store.d.progress).length, Object.keys(store.d.cprog).length]") == [0, 0]
-    assert P.counts() == [3, 1, 1]
+    assert P.counts() == [4, 1, 1]
 
 
 # ---------------- 演習 ----------------
@@ -171,6 +171,21 @@ def play_grade_and_weak(P):
     for _ in range(2):  # 2 回連続正解で苦手から外れる
         P.js("()=>{ const c=store.d.session.cur; c.graded=false; c.picks=[0]; grade(store.d.questions['t-q1']); }")
     assert P.js("()=>store.d.progress['t-q1'].weak") is False
+
+
+@test
+def judge_list_input_and_output(P):
+    P.paste(F.questions_file())
+    P.js("()=>{ store.d.ui.mode='input'; store.save(); }")
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q4"]'); P.pg.wait_for_timeout(300)
+    assert P.pg.locator("[data-judge]").is_hidden()  # 答えを出すまでは隠す
+    P.pg.click('[data-act="reveal"] >> nth=0'); P.pg.wait_for_timeout(200)
+    assert P.pg.locator("[data-judge] li.ng").count() == 1 and P.pg.locator("[data-judge] li.ok").count() == 2
+    assert "アンペア" in P.pg.inner_text("[data-judge] .jf")
+    P.js("()=>{ store.d.ui.mode='output'; store.save(); }")
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[0]; grade(store.d.questions['t-q1']); }"); P.pg.wait_for_timeout(200)
+    assert P.pg.locator("[data-judge]").count() == 0  # 短い選択肢の問題には出さない
 
 
 # ---------------- 計算練習 ----------------
@@ -228,7 +243,7 @@ def drive_list_get_backup(P):
     listing = P.pg.inner_text('[data-slot="drive"]')
     assert "denken3-pack.json" in listing and "denken3-backup-20260101.json" in listing, listing
     P.pg.click('[data-drive="get"][data-id="P1"]'); P.pg.wait_for_timeout(800)
-    assert P.counts() == [3, 1, 1]
+    assert P.counts() == [4, 1, 1]
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
     P.pg.click('[data-drive="backup"]'); P.pg.wait_for_timeout(800)
     assert uploads and "backup-v1" in uploads[0]

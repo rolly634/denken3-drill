@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.15.2';
+const APP_VERSION = '1.16.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -674,6 +674,7 @@ function viewPlay() {
         <span class="big">${all ? '○' : '×'}</span>
         <div><b>${all ? '正解' : '不正解'}${multi ? `（${okN}/${c.results.length}）` : ''}</b><span>${esc(c.note || '')}${multi ? `${c.note ? '<br>' : ''}空欄をタップすると選択肢を確認できます` : ''}</span></div>
       </div>
+      ${judgeHTML(q, false)}
       <section class="explain" aria-label="解説">
         <h2>解説 ${bmLineBtn(q.id)}</h2>
         ${q.explanation ? rich(q.explanation) : '<p>解説はありません。</p>'}
@@ -747,6 +748,37 @@ function keepActiveVisible(smooth = true) {
   else if (r.top < 70) window.scrollBy({ top: r.top - 90, behavior });
 }
 
+/* ---------- 選択肢の○✕一覧 ----------
+   「正しいもの／誤っているものは」型（選択肢が文章）のとき、全部の文に○✕を付けて並べる。
+   blank.truth（各選択肢が正しい文か）があればそれを、なければ問題文から判断する。
+   blank.fixes[i] があれば、✕の文の下に「正しくは」を出す。 */
+const CIRCLED = ['①', '②', '③', '④', '⑤', '⑥'];
+function judgeOf(q) {
+  if (!q || q.blanks.length !== 1) return null;
+  const b = q.blanks[0];
+  if (b.choices.some(isSvg)) return null;
+  let truth = Array.isArray(b.truth) && b.truth.length === b.choices.length ? b.truth.map(Boolean) : null;
+  if (!truth) {
+    const avg = b.choices.reduce((n, t) => n + String(t).length, 0) / b.choices.length;
+    if (avg < 12) return null;
+    if (/誤っている(もの|のは)/.test(q.text)) truth = b.choices.map((_, i) => i !== b.answer);
+    else if (/正しい(もの|のは)/.test(q.text)) truth = b.choices.map((_, i) => i === b.answer);
+    else return null;
+  }
+  return b.choices.map((t, i) => ({ text: t, ok: truth[i], fix: Array.isArray(b.fixes) ? b.fixes[i] : null, answer: i === b.answer }));
+}
+function judgeHTML(q, hidden) {
+  const list = judgeOf(q);
+  if (!list) return '';
+  return `<section class="judge" data-judge ${hidden ? 'hidden' : ''} aria-label="選択肢の正誤">
+    <h2>選択肢の○✕</h2>
+    <ol>${list.map((it, i) => `<li class="${it.ok ? 'ok' : 'ng'}${it.answer ? ' ans' : ''}">
+      <span class="jm">${it.ok ? '○' : '✕'}</span>
+      <div class="jt"><span class="jn">${CIRCLED[i] || i + 1}</span>${choiceHTML(it.text)}
+        ${!it.ok && it.fix ? `<p class="jf"><b>正しくは</b>${choiceHTML(it.fix)}</p>` : ''}</div></li>`).join('')}</ol>
+  </section>`;
+}
+
 /* ---------- インプット（暗記）モード ----------
    赤シートのように空欄を隠し、タップでその空欄の答えを表示／もう一度タップで隠す。
    正誤は記録しない。問題・答え・解説を1画面にまとめる。 */
@@ -794,6 +826,7 @@ function viewInput(s, q, counter) {
     </div>
     <article class="qtext input">${textHTML}${figuresHTML(q.figures)}</article>
     ${restHTML}
+    ${judgeHTML(q, !c.shown[0])}
     <section class="explain" aria-label="解説">
       <h2>解説 ${bmLineBtn(q.id)}</h2>
       ${q.explanation ? rich(q.explanation) : '<p>解説はありません。</p>'}
@@ -811,6 +844,8 @@ function viewInput(s, q, counter) {
       el.classList.toggle('shown', on);
       el.setAttribute('aria-pressed', String(on));
     });
+    const jg = $('[data-judge]');
+    if (jg) jg.hidden = !c.shown[0];
     const all = $('[data-act="reveal-all"]');
     if (all) all.textContent = c.shown.every(Boolean) ? 'すべて隠す' : 'すべて表示';
     store.save();
@@ -1345,6 +1380,8 @@ function applyQuestions(list) {
         label: b.label != null ? String(b.label) : undefined,
         prompt: b.prompt ? String(b.prompt) : undefined,
         choices: b.choices.map(String), answer: b.answer,
+        truth: Array.isArray(b.truth) && b.truth.length === b.choices.length ? b.truth.map(Boolean) : undefined,
+        fixes: Array.isArray(b.fixes) && b.fixes.length === b.choices.length ? b.fixes.map((f) => (f ? String(f) : null)) : undefined,
       })),
       explanation: q.explanation ? String(q.explanation) : '',
       figures: normFigures(q.figures || q.figure),

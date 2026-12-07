@@ -544,3 +544,21 @@ details summary { cursor: pointer; font-size: 14px; color: var(--accent); margin
 .drive-list .btn { flex: none; }
 .drive-busy { margin: 12px 0 0; font-size: 14px; color: var(--ink-3); }
 .drive-err { margin: 12px 0 0; font-size: 14px; color: var(--ng); }
+
+/* 選択肢の○✕一覧 */
+.judge { margin: 14px 0; padding: 14px 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
+.judge h2 { font-size: .95rem; margin: 0 0 8px; color: var(--ink-2); }
+.judge ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.judge li { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; line-height: 1.6; }
+.judge li.ok { background: var(--ok-soft); }
+.judge li.ng { background: var(--ng-soft); }
+.judge li.ans { outline: 2px solid currentColor; outline-offset: -2px; }
+.judge li.ok.ans { color: var(--ok); }
+.judge li.ng.ans { color: var(--ng); }
+.judge .jm { font-weight: 800; font-size: 1.1rem; min-width: 1.2em; }
+.judge li.ok .jm { color: var(--ok); }
+.judge li.ng .jm { color: var(--ng); }
+.judge .jt { flex: 1; color: var(--ink); }
+.judge .jn { margin-right: 4px; }
+.judge .jf { margin: 6px 0 0; padding-top: 6px; border-top: 1px dashed color-mix(in srgb, var(--ng) 45%, transparent); }
+.judge .jf b { display: inline-block; margin-right: 6px; color: var(--ok); font-size: .85em; }
