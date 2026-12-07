@@ -6,9 +6,9 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.15.1';
+const APP_VERSION = '1.15.2';
 const KEY = 'denken3-drill:v1';
-const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分'];
+const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
 const CLEAR_STREAK = 2; // 苦手克服から外れるのに必要な連続正解数
 
