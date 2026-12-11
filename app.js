@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.16.0';
+const APP_VERSION = '1.17.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -187,6 +187,7 @@ function normalize(raw) {
     v: 1,
     questions: d.questions && typeof d.questions === 'object' ? d.questions : {},
     progress: d.progress && typeof d.progress === 'object' ? d.progress : {},
+    history: Array.isArray(d.history) ? d.history : [], // 回答履歴（1回答1件。バックアップに含まれる）
     bookmarks: Array.isArray(d.bookmarks) ? d.bookmarks : [],
     session: d.session || null,
     lastSession: d.lastSession || null,
@@ -892,6 +893,9 @@ function grade(q) {
   p.last = ok ? 'ok' : 'ng';
   p.at = Date.now();
   store.d.progress[q.id] = p;
+  // 回答履歴：順序と選んだ選択肢まで残す（前は正解→今は誤答、の抽出用）
+  if (!Array.isArray(store.d.history)) store.d.history = [];
+  store.d.history.push({ id: q.id, at: p.at, ok, picks: c.picks.slice(), results: c.results.slice(), mode: s.mode, subject: q.subject });
   s.stats.n += 1;
   if (ok) s.stats.ok += 1;
   c.graded = true;
@@ -1302,7 +1306,7 @@ function viewSettings() {
   });
   $('[data-act="reset-progress"]').addEventListener('click', () => {
     if (!confirm('学習記録（正誤・苦手克服・続きから）を消します。ブックマークと問題は残ります。よろしいですか？')) return;
-    store.d.progress = {}; store.d.session = null; store.d.lastSession = null;
+    store.d.progress = {}; store.d.history = []; store.d.session = null; store.d.lastSession = null;
     store.d.cprog = {}; store.d.csession = null; store.d.clast = null;
     if (store.d.calc) store.d.calc = { templates: store.d.calc.templates };
     store.save(); toast('学習記録を消しました'); viewSettings();

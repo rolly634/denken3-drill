@@ -171,6 +171,9 @@ def play_grade_and_weak(P):
     for _ in range(2):  # 2 回連続正解で苦手から外れる
         P.js("()=>{ const c=store.d.session.cur; c.graded=false; c.picks=[0]; grade(store.d.questions['t-q1']); }")
     assert P.js("()=>store.d.progress['t-q1'].weak") is False
+    hist = P.js("()=>store.d.history")
+    assert len(hist) == 3 and hist[0]["id"] == "t-q1" and hist[0]["ok"] is False and hist[0]["picks"] == [1]
+    assert hist[-1]["ok"] is True and hist[-1]["results"] == [True] and hist[-1]["at"] > 0
 
 
 @test
