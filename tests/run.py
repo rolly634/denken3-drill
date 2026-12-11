@@ -151,6 +151,24 @@ def backup_export_and_restore(P):
 
 
 @test
+def history_export_only(P):
+    P.paste(F.pack_file())
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
+    P.open("#/settings")
+    with P.pg.expect_download() as dl:
+        P.pg.click('[data-act="export-history"]')
+    raw = open(dl.value.path(), encoding="utf-8").read()
+    h = json.loads(raw)
+    assert h["format"] == "denken3-drill/history-v1" and h["count"] == 1 and h["app"] and h["exportedAt"]
+    assert h["history"][0]["id"] == "t-q1" and h["history"][0]["picks"] == [1]
+    assert h["history"][0]["ok"] is False and h["history"][0]["results"] == [False]
+    # 問題文・選択肢文・解説は含まない（著作物なしで共有できる形）
+    assert "抵抗" not in raw and "$V/R$" not in raw and "オームの法則" not in raw
+    assert "questions" not in h and "data" not in h
+
+
+@test
 def reset_progress_keeps_data(P):
     P.paste(F.pack_file())
     P.js("()=>{ store.d.progress['t-q1']={n:1,ok:1}; store.d.cprog['t-card1']={n:1}; store.save(); }")

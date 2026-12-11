@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.17.0';
+const APP_VERSION = '1.18.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -1259,6 +1259,11 @@ function viewSettings() {
         <label class="btn">${I.upload}読み込む<input type="file" accept=".json,application/json" class="visually-hidden" data-act="restore"></label>
       </div>
       <p class="fine">読み込むときは、ファイル選択で「Google Drive」（iPhone は「ファイル」→ Google Drive）から選べます。</p>
+      <p>回答履歴だけ（問題文・選択肢文は含まない）を書き出すこともできます。問題データと照らし合わせて確認する用途向けです。現在 ${Array.isArray(store.d.history) ? store.d.history.length : 0} 件。</p>
+      ${canShareFiles() ? `<button class="btn block" data-act="share-history">${I.upload}回答履歴だけ共有して保存</button>` : ''}
+      <div class="row">
+        <button class="btn" data-act="export-history">${I.download}回答履歴だけ書き出す</button>
+      </div>
     </section>
 
     <section class="section">
@@ -1298,6 +1303,8 @@ function viewSettings() {
   $('[data-act="import-paste"]').addEventListener('click', () => importText($('[data-act="import-text"]').value));
   $('[data-act="export"]').addEventListener('click', () => exportBackup(false));
   $('[data-act="share"]')?.addEventListener('click', () => exportBackup(true));
+  $('[data-act="export-history"]').addEventListener('click', () => exportHistory(false));
+  $('[data-act="share-history"]')?.addEventListener('click', () => exportHistory(true));
   showUsage();
   if (typeof driveBindSettings === 'function') driveBindSettings();
   $('[data-act="restore"]').addEventListener('change', async (e) => {
@@ -1345,6 +1352,7 @@ async function importText(text) {
   }
   if (data && data.format === 'denken3-drill/pack-v1') { await importPack(data); return; }
   if (data && data.format === 'denken3-drill/backup-v1') { toast('これはバックアップファイルです。「バックアップ → 読み込む」から読み込んでください'); return; }
+  if (data && data.format === 'denken3-drill/history-v1') { toast('これは回答履歴ファイルです。アプリには取り込めません'); return; }
   const list = Array.isArray(data) ? data : data && data.questions;
   if (!Array.isArray(list) || !list.length) { toast('問題が見つかりませんでした'); return; }
   const r = applyQuestions(list);
@@ -1429,24 +1437,23 @@ async function showUsage() {
   el.textContent = txt;
 }
 
-async function exportBackup(share) {
-  await store.flush();
-  const payload = { format: 'denken3-drill/backup-v1', app: APP_VERSION, exportedAt: new Date().toISOString(), data: store.d };
+function dateStamp() {
   const d = new Date();
-  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-  const name = `denken3-backup-${stamp}.json`;
+  return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// JSON を共有シートかダウンロードで保存する。戻り値は 'shared' | 'downloaded' | 'aborted' | 'failed'
+async function saveJSONFile(name, payload, share, shareTitle) {
   const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-  const done = () => { store.d.ui.lastBackup = Date.now(); store.save(); viewSettings(); };
   if (share) {
     const file = new File([blob], name, { type: 'application/json' });
     try {
-      await navigator.share({ files: [file], title: '電験三種ドリルのバックアップ' });
-      toast('バックアップを共有しました'); done();
+      await navigator.share({ files: [file], title: shareTitle });
+      return 'shared';
     } catch (e) {
-      if (e && e.name === 'AbortError') return; // 共有シートを閉じただけ
-      toast('共有できませんでした。「書き出す」を使ってください');
+      if (e && e.name === 'AbortError') return 'aborted'; // 共有シートを閉じただけ
+      return 'failed';
     }
-    return;
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1454,12 +1461,45 @@ async function exportBackup(share) {
   document.body.appendChild(a);
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-  toast('バックアップを書き出しました'); done();
+  return 'downloaded';
+}
+
+async function exportBackup(share) {
+  await store.flush();
+  const payload = { format: 'denken3-drill/backup-v1', app: APP_VERSION, exportedAt: new Date().toISOString(), data: store.d };
+  const done = () => { store.d.ui.lastBackup = Date.now(); store.save(); viewSettings(); };
+  const r = await saveJSONFile(`denken3-backup-${dateStamp()}.json`, payload, share, '電験三種ドリルのバックアップ');
+  if (r === 'shared') { toast('バックアップを共有しました'); done(); }
+  else if (r === 'downloaded') { toast('バックアップを書き出しました'); done(); }
+  else if (r === 'failed') toast('共有できませんでした。「書き出す」を使ってください');
+}
+
+// 回答履歴だけを書き出す。問題文・選択肢文は含めず、picks は元の選択肢番号のまま。
+// 受け取る側が問題データ（同じ id）と照らし合わせて、選んだ選択肢を復元する想定。
+async function exportHistory(share) {
+  await store.flush();
+  const history = Array.isArray(store.d.history) ? store.d.history : [];
+  if (!history.length) { toast('まだ回答履歴がありません'); return; }
+  const payload = {
+    format: 'denken3-drill/history-v1',
+    app: APP_VERSION,
+    exportedAt: new Date().toISOString(),
+    count: history.length,
+    history,
+  };
+  const r = await saveJSONFile(`denken3-history-${dateStamp()}.json`, payload, share, '電験三種ドリルの回答履歴');
+  if (r === 'shared') toast(`回答履歴（${history.length}件）を共有しました`);
+  else if (r === 'downloaded') toast(`回答履歴（${history.length}件）を書き出しました`);
+  else if (r === 'failed') toast('共有できませんでした。「回答履歴だけ書き出す」を使ってください');
 }
 
 async function restoreBackup(text) {
   let data;
   try { data = JSON.parse(text); } catch (e) { toast('ファイルを読み取れませんでした'); return; }
+  if (data && data.format === 'denken3-drill/history-v1') {
+    toast('これは回答履歴ファイルです。バックアップではありません');
+    return;
+  }
   if (!data || data.format !== 'denken3-drill/backup-v1' || !data.data) {
     toast('バックアップファイルではありません（問題ファイルは「問題を取り込む」から）');
     return;
