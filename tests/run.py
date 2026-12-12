@@ -271,6 +271,54 @@ def drive_list_get_backup(P):
     assert P.js("()=>!!store.d.ui.lastBackup")
 
 
+@test
+def drive_save_history(P):
+    calls = []  # (method, url, body)
+    state = {"files": [], "patch_status": 200}
+
+    def api(route):
+        req = route.request
+        u = req.url
+        calls.append((req.method, u, req.post_data or ""))
+        if "upload/drive" in u and req.method == "PATCH":
+            if state["patch_status"] != 200:
+                return route.fulfill(status=state["patch_status"], body='{"error":{"message":"no"}}', content_type="application/json")
+            return route.fulfill(body='{"id":"H1"}', content_type="application/json")
+        if "upload/drive" in u:
+            return route.fulfill(body='{"id":"H2"}', content_type="application/json")
+        if "denken3-drill" in u.replace("%27", "'").replace("+", " "):
+            return route.fulfill(body='{"files":[{"id":"F1","name":"denken3-drill"}]}', content_type="application/json")
+        return route.fulfill(body=json.dumps({"files": state["files"]}), content_type="application/json")
+
+    P.ctx.route("https://www.googleapis.com/**", api)
+    P.paste(F.pack_file())
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
+    P.open("#/settings")
+    tok = "()=>{ window.driveToken=()=>Promise.resolve('tok'); }"
+
+    # 1回目：まだファイルがない → 新しく作る
+    P.js(tok); P.pg.click('[data-drive="history"]'); P.pg.wait_for_timeout(800)
+    posts = [c for c in calls if c[0] == "POST" and "upload/drive" in c[1]]
+    assert len(posts) == 1, calls
+    assert "denken3-history-latest.json" in posts[0][2] and "history-v1" in posts[0][2] and "F1" in posts[0][2]
+    assert "抵抗" not in posts[0][2]  # 問題文は含まない
+    assert P.js("()=>!!store.d.ui.lastHistoryDrive")
+
+    # 2回目：アプリが作ったファイルがある → 上書き（PATCH）、新規作成しない
+    calls.clear(); state["files"] = [{"id": "H1"}]
+    P.js(tok); P.pg.click('[data-drive="history"]'); P.pg.wait_for_timeout(800)
+    patches = [c for c in calls if c[0] == "PATCH"]
+    assert len(patches) == 1 and "/files/H1" in patches[0][1] and "history-v1" in patches[0][2], calls
+    assert not [c for c in calls if c[0] == "POST"]
+
+    # 上書きできない（アプリが作ったものではない）→ 新しく作る
+    calls.clear(); state["patch_status"] = 403
+    P.js(tok); P.pg.click('[data-drive="history"]'); P.pg.wait_for_timeout(800)
+    assert [c for c in calls if c[0] == "POST" and "upload/drive" in c[1]], calls
+    assert not P.pg.query_selector(".drive-err")
+
+
 # ---------------- 画面がひととおり開くか ----------------
 @test
 def all_screens_render(P):

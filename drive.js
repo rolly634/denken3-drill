@@ -13,6 +13,8 @@ const DRIVE_CLIENT_ID = '326647858563-jk85r82deota66t7sft91rfb370ncc2r.apps.goog
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file';
 const DRIVE_FOLDER = 'denken3-drill';
 const DRIVE_API = 'https://www.googleapis.com/';
+// 回答履歴の保存先（いつも同じ名前。アプリが作ったファイルなら上書きする）
+const DRIVE_HISTORY_NAME = 'denken3-history-latest.json';
 
 const drive = { token: '', exp: 0, files: null, busy: '', err: '', folderId: '' };
 
@@ -86,7 +88,7 @@ async function driveList() {
 }
 
 /* ---------- 画面 ---------- */
-function driveKind(name) { return /backup/i.test(name) ? 'バックアップ' : /pack|パック/i.test(name) ? 'まとめパック' : '問題ファイル'; }
+function driveKind(name) { return /history/i.test(name) ? '回答履歴' : /backup/i.test(name) ? 'バックアップ' : /pack|パック/i.test(name) ? 'まとめパック' : '問題ファイル'; }
 function driveDate(iso) { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
 
 function driveBoxHTML() {
@@ -97,7 +99,7 @@ function driveBoxHTML() {
       ? `<ul class="drive-list">${drive.files.map((f) => {
         const isNew = driveKind(f.name) === 'まとめパック' && (!lp || new Date(f.modifiedTime).getTime() > lp.at);
         return `<li><div class="drive-f"><b>${esc(f.name)}</b><span>${esc(driveKind(f.name))} ・ ${driveDate(f.modifiedTime)}${f.size ? ` ・ ${fmtBytes(Number(f.size))}` : ''}${isNew ? ' ・ <em>新しい版</em>' : ''}</span></div>
-          <button class="btn" data-drive="get" data-id="${esc(f.id)}" data-name="${esc(f.name)}" ${drive.busy ? 'disabled' : ''}>取り込む</button></li>`;
+          ${driveKind(f.name) === '回答履歴' ? '' : `<button class="btn" data-drive="get" data-id="${esc(f.id)}" data-name="${esc(f.name)}" ${drive.busy ? 'disabled' : ''}>取り込む</button>`}</li>`;
       }).join('')}</ul>`
       : `<p class="fine">Drive に「${DRIVE_FOLDER}」フォルダが見つからないか、中に .json ファイルがありません。</p>`;
   }
@@ -106,6 +108,7 @@ function driveBoxHTML() {
 
 function driveSettingsHTML() {
   const lp = store.d.ui.lastPack;
+  const hs = store.d.ui.lastHistoryDrive;
   return `<section class="section" id="drive">
       <h2>Google Drive</h2>
       <p>Google でログインして、Drive の「${DRIVE_FOLDER}」フォルダにある問題のまとめパックを取り込めます。「Drive に保存」で、バックアップを同じフォルダに保存できます。${lp ? `<br>最後に取り込んだパック：${esc(lp.title || '（名前なし）')}（${driveDate(new Date(lp.at).toISOString())}）` : ''}</p>
@@ -113,6 +116,8 @@ function driveSettingsHTML() {
         <button class="btn primary" data-drive="list" ${drive.busy ? 'disabled' : ''}>${I.download}Drive を見る</button>
         <button class="btn" data-drive="backup" ${drive.busy ? 'disabled' : ''}>${I.upload}Drive に保存</button>
       </div>
+      <button class="btn block" data-drive="history" ${drive.busy ? 'disabled' : ''}>${I.upload}回答履歴を Drive に保存</button>
+      <p class="fine">回答履歴は同じフォルダの「${DRIVE_HISTORY_NAME}」に毎回上書きで保存します（問題文・選択肢文は含みません）。${hs ? `最後に保存：${driveDate(new Date(hs).toISOString())}` : ''}</p>
       <div data-slot="drive">${driveBoxHTML()}</div>
     </section>`;
 }
@@ -137,6 +142,7 @@ function driveBindSettings() {
   if (!sec) return;
   sec.querySelector('[data-drive="list"]').addEventListener('click', () => driveRun('Drive を見ています…', async () => { drive.files = await driveList(); }));
   sec.querySelector('[data-drive="backup"]').addEventListener('click', () => driveRun('Drive にバックアップしています…', driveBackup));
+  sec.querySelector('[data-drive="history"]').addEventListener('click', () => driveRun('回答履歴を Drive に保存しています…', driveSaveHistory));
   sec.querySelectorAll('[data-drive="get"]').forEach((b) => b.addEventListener('click', () => {
     const { id, name } = b.dataset;
     let text = '';
@@ -166,4 +172,37 @@ async function driveBackup() {
   toast(`Drive に保存しました：${name}`);
   if (drive.files) drive.files = await driveList();
   setTimeout(() => { if (document.getElementById('drive')) viewSettings(); }, 0); // 「最後のバックアップ」の表示を更新
+}
+
+// 回答履歴（history-v1）を Drive の決まった名前のファイルに保存する。
+// drive.file の権限では、このアプリが作ったファイルだけ上書きできる。上書きできなければ新しく作る。
+async function driveSaveHistory() {
+  await store.flush();
+  const payload = historyPayload();
+  if (!payload) { toast('まだ回答履歴がありません'); return; }
+  const fid = await driveFolder(true);
+  const body = JSON.stringify(payload);
+  const q = encodeURIComponent(`name='${DRIVE_HISTORY_NAME}' and '${fid}' in parents and trashed=false`);
+  const r = await (await driveFetch(`drive/v3/files?q=${q}&fields=files(id)&orderBy=modifiedTime desc&pageSize=10`)).json();
+  let saved = false;
+  for (const f of r.files || []) {
+    try {
+      await driveFetch(`upload/drive/v3/files/${encodeURIComponent(f.id)}?uploadType=media&fields=id`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body,
+      });
+      saved = true;
+      break;
+    } catch (e) {
+      if (/ログインが切れました/.test(e.message)) throw e; // それ以外（アプリが作ったものではない等）は次へ
+    }
+  }
+  if (!saved) {
+    const boundary = `b${Date.now()}`;
+    const meta = JSON.stringify({ name: DRIVE_HISTORY_NAME, parents: [fid], mimeType: 'application/json' });
+    const blob = new Blob([`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n`, body, `\r\n--${boundary}--`]);
+    await driveFetch('upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body: blob });
+  }
+  store.d.ui.lastHistoryDrive = Date.now(); store.save();
+  toast(`回答履歴（${payload.count}件）を Drive に保存しました：${DRIVE_HISTORY_NAME}`);
+  if (drive.files) drive.files = await driveList();
 }

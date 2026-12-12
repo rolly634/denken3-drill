@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.18.0';
+const APP_VERSION = '1.19.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -1476,17 +1476,24 @@ async function exportBackup(share) {
 
 // 回答履歴だけを書き出す。問題文・選択肢文は含めず、picks は元の選択肢番号のまま。
 // 受け取る側が問題データ（同じ id）と照らし合わせて、選んだ選択肢を復元する想定。
-async function exportHistory(share) {
-  await store.flush();
+// history-v1 の中身を作る（履歴が空なら null）。書き出しと Drive 保存で共通。
+function historyPayload() {
   const history = Array.isArray(store.d.history) ? store.d.history : [];
-  if (!history.length) { toast('まだ回答履歴がありません'); return; }
-  const payload = {
+  if (!history.length) return null;
+  return {
     format: 'denken3-drill/history-v1',
     app: APP_VERSION,
     exportedAt: new Date().toISOString(),
     count: history.length,
     history,
   };
+}
+
+async function exportHistory(share) {
+  await store.flush();
+  const payload = historyPayload();
+  if (!payload) { toast('まだ回答履歴がありません'); return; }
+  const { history } = payload;
   const r = await saveJSONFile(`denken3-history-${dateStamp()}.json`, payload, share, '電験三種ドリルの回答履歴');
   if (r === 'shared') toast(`回答履歴（${history.length}件）を共有しました`);
   else if (r === 'downloaded') toast(`回答履歴（${history.length}件）を書き出しました`);
