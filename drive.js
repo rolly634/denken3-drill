@@ -88,7 +88,7 @@ async function driveList() {
 }
 
 /* ---------- 画面 ---------- */
-function driveKind(name) { return /history/i.test(name) ? '回答履歴' : /backup/i.test(name) ? 'バックアップ' : /pack|パック/i.test(name) ? 'まとめパック' : '問題ファイル'; }
+function driveKind(name) { return /history|today/i.test(name) ? '回答履歴' : /backup/i.test(name) ? 'バックアップ' : /pack|パック/i.test(name) ? 'まとめパック' : '問題ファイル'; }
 function driveDate(iso) { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
 
 function driveBoxHTML() {
@@ -174,35 +174,48 @@ async function driveBackup() {
   setTimeout(() => { if (document.getElementById('drive')) viewSettings(); }, 0); // 「最後のバックアップ」の表示を更新
 }
 
-// 回答履歴（history-v1）を Drive の決まった名前のファイルに保存する。
+// JSON を Drive の「denken3-drill」フォルダに決まった名前で保存する。
 // drive.file の権限では、このアプリが作ったファイルだけ上書きできる。上書きできなければ新しく作る。
-async function driveSaveHistory() {
-  await store.flush();
-  const payload = historyPayload();
-  if (!payload) { toast('まだ回答履歴がありません'); return; }
+async function driveSaveNamed(name, payload) {
   const fid = await driveFolder(true);
   const body = JSON.stringify(payload);
-  const q = encodeURIComponent(`name='${DRIVE_HISTORY_NAME}' and '${fid}' in parents and trashed=false`);
+  const q = encodeURIComponent(`name='${name}' and '${fid}' in parents and trashed=false`);
   const r = await (await driveFetch(`drive/v3/files?q=${q}&fields=files(id)&orderBy=modifiedTime desc&pageSize=10`)).json();
-  let saved = false;
   for (const f of r.files || []) {
     try {
       await driveFetch(`upload/drive/v3/files/${encodeURIComponent(f.id)}?uploadType=media&fields=id`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body,
       });
-      saved = true;
-      break;
+      return 'updated';
     } catch (e) {
       if (/ログインが切れました/.test(e.message)) throw e; // それ以外（アプリが作ったものではない等）は次へ
     }
   }
-  if (!saved) {
-    const boundary = `b${Date.now()}`;
-    const meta = JSON.stringify({ name: DRIVE_HISTORY_NAME, parents: [fid], mimeType: 'application/json' });
-    const blob = new Blob([`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n`, body, `\r\n--${boundary}--`]);
-    await driveFetch('upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body: blob });
-  }
+  const boundary = `b${Date.now()}`;
+  const meta = JSON.stringify({ name, parents: [fid], mimeType: 'application/json' });
+  const blob = new Blob([`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n`, body, `\r\n--${boundary}--`]);
+  await driveFetch('upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body: blob });
+  return 'created';
+}
+
+// 回答履歴（history-v1）を Drive の決まった名前のファイルに保存する。
+async function driveSaveHistory() {
+  await store.flush();
+  const payload = historyPayload();
+  if (!payload) { toast('まだ回答履歴がありません'); return; }
+  await driveSaveNamed(DRIVE_HISTORY_NAME, payload);
   store.d.ui.lastHistoryDrive = Date.now(); store.save();
   toast(`回答履歴（${payload.count}件）を Drive に保存しました：${DRIVE_HISTORY_NAME}`);
+  if (drive.files) drive.files = await driveList();
+}
+
+// 今日の解答だけ（history-v1、scope: 'day'）を「denken3-today-日付.json」に保存する。同じ日は上書き。
+async function driveSaveToday() {
+  await store.flush();
+  const payload = todayPayload();
+  if (!payload) { toast('今日はまだ解いた問題がありません'); return; }
+  const name = todayFileName();
+  await driveSaveNamed(name, payload);
+  toast(`今日の解答（${payload.count}件）を Drive に保存しました：${name}`);
   if (drive.files) drive.files = await driveList();
 }

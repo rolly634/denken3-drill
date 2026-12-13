@@ -209,6 +209,40 @@ def judge_list_input_and_output(P):
     assert P.pg.locator("[data-judge]").count() == 0  # 短い選択肢の問題には出さない
 
 
+@test
+def choice_labels_follow_shuffle(P):
+    P.paste(F.questions_file())
+    P.js("()=>{ store.d.ui.mode='output'; store.save(); }")
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q4"]'); P.pg.wait_for_timeout(300)
+    # 画面の並び：ア＝元の 3 番目、イ＝元の 1 番目、ウ＝元の 2 番目（正解・誤りの文）
+    P.js("()=>{ const c=store.d.session.cur; c.orders=[[2,0,1]]; c.picks=[1]; grade(store.d.questions['t-q4']); }")
+    P.pg.wait_for_timeout(200)
+    assert P.pg.inner_text(".choice.is-answer .k") == "ウ"
+    assert "答え：ウ" in P.pg.inner_text("#result")
+    assert P.pg.locator("[data-judge] .jn").all_inner_texts() == ["ア", "イ", "ウ"]
+    rows = P.pg.locator("[data-judge] li").all_inner_texts()
+    assert "抵抗の単位" in rows[0] and "電圧の単位" in rows[1] and "電流の単位はオーム" in rows[2], rows
+    assert P.pg.locator("[data-judge] li").nth(2).locator(".jf").count() == 1  # 「正しくは」も一緒に動く
+    assert P.pg.locator(".explain .cref").all_inner_texts() == ["ウ"]
+    ex = P.pg.inner_text(".explain")
+    assert "ウ が誤り" in ex and "(2)" not in ex.replace("f(2)", ""), ex
+    # 記録は元の並びの番号のまま
+    assert P.js("()=>store.d.history[store.d.history.length-1].picks") == [1]
+    # インプットモードでも同じ並び
+    P.js("()=>{ store.d.ui.mode='input'; store.save(); }")
+    P.open("#/play"); P.pg.wait_for_timeout(200)
+    P.js("()=>{ const c=store.d.session.cur; c.orders=[[1,2,0]]; c.shown=[true]; store.save(); viewPlay(); }"); P.pg.wait_for_timeout(200)
+    assert P.pg.locator(".explain .cref").all_inner_texts() == ["ア"]
+    assert "電流の単位はオーム" in P.pg.locator("[data-judge] li").nth(0).inner_text()
+    # 選択肢そのものが記号（図の番号など）の問題は、解説の番号を置き換えない
+    got = P.js("""()=>relabelRefs('答えは③。', {subject:'工担基礎', blanks:[{choices:['①','②','③','④'], answer:2}]}, [3,2,1,0])""")
+    assert got == "答えは③。", got
+    got = P.js("""()=>relabelRefs('①が誤り。②③は正しい。', {subject:'工担技術', blanks:[{choices:['x','y','z'], answer:0}]}, [2,0,1])""")
+    assert got.replace("\ue000", "").replace("\ue001", "") == "イが誤り。ウ・アは正しい。", got
+    got = P.js("""()=>relabelRefs('(1)〜(3) は逆', {subject:'理論', blanks:[{choices:['a','b','c','d','e'], answer:0}]}, [2,4,0,3,1])""")
+    assert got.replace("\ue000", "").replace("\ue001", "") == "ア・ウ・オ は逆", got
+
+
 # ---------------- 計算練習 ----------------
 @test
 def calc_eval_cases(P):
@@ -316,6 +350,51 @@ def drive_save_history(P):
     calls.clear(); state["patch_status"] = 403
     P.js(tok); P.pg.click('[data-drive="history"]'); P.pg.wait_for_timeout(800)
     assert [c for c in calls if c[0] == "POST" and "upload/drive" in c[1]], calls
+    assert not P.pg.query_selector(".drive-err")
+
+
+@test
+def today_export_and_drive(P):
+    posts = []
+
+    def api(route):
+        req = route.request
+        u = req.url
+        if "upload/drive" in u:
+            posts.append((req.method, req.post_data or ""))
+            return route.fulfill(body='{"id":"T1"}', content_type="application/json")
+        if "denken3-drill" in u.replace("%27", "'").replace("+", " "):
+            return route.fulfill(body='{"files":[{"id":"F1","name":"denken3-drill"}]}', content_type="application/json")
+        return route.fulfill(body='{"files":[]}', content_type="application/json")
+
+    P.ctx.route("https://www.googleapis.com/**", api)
+    P.paste(F.pack_file())
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
+    # 昨日の回答は入らない
+    P.js("()=>{ store.d.history.unshift({id:'t-q3', at:Date.now()-86400000*2, ok:true, picks:[3], results:[true], mode:'list', subject:'電力'}); store.save(); }")
+    P.open("#/settings")
+    assert "1 件" in P.pg.inner_text("#today")
+    with P.pg.expect_download() as dl:
+        P.pg.click('[data-act="export-today"]')
+    name = dl.value.suggested_filename
+    raw = open(dl.value.path(), encoding="utf-8").read()
+    h = json.loads(raw)
+    today = P.js("()=>localDay(Date.now())")
+    assert name == f"denken3-today-{today.replace('-', '')}.json", name
+    assert h["format"] == "denken3-drill/history-v1" and h["scope"] == "day" and h["date"] == today and h["count"] == 1
+    e = h["history"][0]
+    assert e["id"] == "t-q1" and e["picks"] == [1] and e["marks"] == ["(2)"] and e["ok"] is False and e["at"] > 0
+    assert "抵抗" not in raw and "$V/R$" not in raw and "オームの法則" not in raw
+    # 工担は ① の書き方
+    assert P.js("()=>[origMark('工担法規', 0), origMark('理論', 4)]") == ["①", "(5)"]
+    # Drive に保存
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(800)
+    assert posts and posts[0][0] == "POST", posts
+    body = posts[0][1]
+    assert f"denken3-today-{today.replace('-', '')}.json" in body and '"scope":"day"' in body and "F1" in body
+    assert "抵抗" not in body
     assert not P.pg.query_selector(".drive-err")
 
 

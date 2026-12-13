@@ -307,6 +307,7 @@ button.slot { font: inherit; font-weight: 700; cursor: pointer; vertical-align: 
 .result span { font-size: 13px; color: var(--ink-2); }
 .explain { margin-top: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 18px 16px; }
 .explain h2 { display: flex; align-items: center; margin: 0 0 6px; font-size: 15px; color: var(--ink-2); }
+.explain .cref { font-weight: 700; padding: 0 1px; }
 .explain h2 .iconbtn { margin: -8px -10px -8px auto; }
 .explain .bmline { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; padding: 0 8px; width: auto; }
 .explain p { margin: 0 0 .6em; }
