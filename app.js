@@ -6,10 +6,11 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.19.0';
+const APP_VERSION = '1.20.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
+const CIRCLED = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
 const CLEAR_STREAK = 2; // 苦手克服から外れるのに必要な連続正解数
 
 /* ---------------- icons ---------------- */
@@ -673,13 +674,12 @@ function viewPlay() {
     const all = okN === c.results.length;
     resultHTML = `<div class="result ${all ? 'ok' : 'ng'}" id="result">
         <span class="big">${all ? '○' : '×'}</span>
-        <div><b>${all ? '正解' : '不正解'}${multi ? `（${okN}/${c.results.length}）` : ''}</b><span>${esc(c.note || '')}${multi ? `${c.note ? '<br>' : ''}空欄をタップすると選択肢を確認できます` : ''}</span></div>
+        <div><b>${all ? '正解' : '不正解'}${multi ? `（${okN}/${c.results.length}）` : `（答え：${KANA[c.orders[0].indexOf(q.blanks[0].answer)] || ''}）`}</b><span>${esc(c.note || '')}${multi ? `${c.note ? '<br>' : ''}空欄をタップすると選択肢を確認できます` : ''}</span></div>
       </div>
-      ${judgeHTML(q, false)}
+      ${judgeHTML(q, false, c.orders[0])}
       <section class="explain" aria-label="解説">
         <h2>解説 ${bmLineBtn(q.id)}</h2>
-        ${q.explanation ? rich(q.explanation) : '<p>解説はありません。</p>'}
-        ${figuresHTML(q.explanationFigures)}
+        ${explainHTML(q, c.orders[0])}
       </section>`;
   }
 
@@ -749,11 +749,64 @@ function keepActiveVisible(smooth = true) {
   else if (r.top < 70) window.scrollBy({ top: r.top - 90, behavior });
 }
 
+/* ---------- 選択肢の表示ラベル ----------
+   演習では選択肢をシャッフルし、画面の並び順にア・イ・ウ…を振る（order[pos] = 元の選択肢番号）。
+   答え・解説・○✕一覧も、その画面の並びとラベルで出す。
+   回答履歴（picks）は元の選択肢番号のまま記録する（並びに左右されない）。 */
+const CHOICE_TOKEN_RE = /^\s*(?:[①-⑩]|[(（]\s*[0-9０-９]{1,2}\s*[)）])\s*$/;
+// 選択肢そのものが「③」「(2)」のような記号（図の番号など）なら、解説の番号は選択肢の文字そのままで合う
+function choicesAreTokens(b) { return b.choices.every((t) => CHOICE_TOKEN_RE.test(String(t))); }
+// 解説の中で元の選択肢番号がどう書かれているか：'paren'＝(1)〜(5)、'circled'＝①〜⑤、'none'＝置き換えない
+function choiceRefStyle(q) {
+  if (!q || !Array.isArray(q.blanks) || q.blanks.length !== 1) return 'none';
+  const b = q.blanks[0];
+  if (b.refs === 'none' || b.refs === 'paren' || b.refs === 'circled') return b.refs;
+  if (choicesAreTokens(b)) return 'none';
+  return /^工担/.test(String(q.subject || '')) ? 'circled' : 'paren';
+}
+// 元の選択肢番号（0 始まり）の書き方。回答の書き出し（marks）でも使う
+function origMark(subject, i) {
+  return /^工担/.test(String(subject || '')) ? (CIRCLED[i] || `(${i + 1})`) : `(${i + 1})`;
+}
+const toHalfDigit = (d) => String.fromCharCode(d.charCodeAt(0) >= 0xff10 ? d.charCodeAt(0) - 0xfee0 : d.charCodeAt(0));
+// 解説の文の中の元の番号（「(4) が誤り」「①が正しい」「(1)〜(3)」）を画面のラベル（ア・イ・ウ…）に置き換える。
+// $…$（数式）の中は触らない。範囲は画面の並び順に「ア・ウ・エ」と並べる。
+function relabelRefs(text, q, order) {
+  const style = choiceRefStyle(q);
+  if (!text || style === 'none' || !Array.isArray(order)) return text;
+  const n = q.blanks[0].choices.length;
+  const posOf = (k) => (Number.isInteger(k) && k >= 1 && k <= n ? order.indexOf(k - 1) : -1);
+  const mk = (pos) => `\uE000${KANA[pos] || String(pos + 1)}\uE001`; // 目印で囲み、表示のときに太字にする
+  const lab = (k) => { const pos = posOf(k); return pos >= 0 ? mk(pos) : null; };
+  const range = (a, b) => {
+    if (posOf(a) < 0 || posOf(b) < 0 || b <= a) return null;
+    const ps = [];
+    for (let k = a; k <= b; k++) ps.push(posOf(k));
+    return ps.sort((x, y) => x - y).map(mk).join('・');
+  };
+  const re = style === 'circled'
+    ? /([①-⑩])(?:\s*[〜～~]\s*([①-⑩]))?/g
+    : /[(（]\s*([1-9１-９])\s*[)）](?:\s*[〜～~]\s*[(（]\s*([1-9１-９])\s*[)）])?/g;
+  const num = (t) => (style === 'circled' ? t.charCodeAt(0) - 0x2460 + 1 : Number(toHalfDigit(t)));
+  const swap = (seg) => seg.replace(re, (m, a, b) => {
+    if (b != null) return range(num(a), num(b)) || m;
+    return lab(num(a)) || m;
+  });
+  // 数式（$…$ と $$…$$）を除いた部分だけ置き換える
+  return String(text).split(/(\$\$[\s\S]*?\$\$|\$[^$]*\$)/).map((seg, i) => (i % 2 ? seg : swap(seg))).join('')
+    .replace(/\uE001\uE000/g, '\uE001・\uE000'); // 「②③」のように並んだ番号は「イ・ウ」
+}
+// relabelRefs の目印を太字に（rich() のあとに使う）
+function crefHTML(html) { return html.replace(/\uE000([^\uE001]*)\uE001/g, '<b class="cref">$1</b>'); }
+function explainHTML(q, order) {
+  return `${q.explanation ? crefHTML(rich(relabelRefs(q.explanation, q, order))) : '<p>解説はありません。</p>'}
+        ${figuresHTML(q.explanationFigures)}`;
+}
+
 /* ---------- 選択肢の○✕一覧 ----------
    「正しいもの／誤っているものは」型（選択肢が文章）のとき、全部の文に○✕を付けて並べる。
    blank.truth（各選択肢が正しい文か）があればそれを、なければ問題文から判断する。
    blank.fixes[i] があれば、✕の文の下に「正しくは」を出す。 */
-const CIRCLED = ['①', '②', '③', '④', '⑤', '⑥'];
 function judgeOf(q) {
   if (!q || q.blanks.length !== 1) return null;
   const b = q.blanks[0];
@@ -768,14 +821,18 @@ function judgeOf(q) {
   }
   return b.choices.map((t, i) => ({ text: t, ok: truth[i], fix: Array.isArray(b.fixes) ? b.fixes[i] : null, answer: i === b.answer }));
 }
-function judgeHTML(q, hidden) {
+// order（画面の並び）があれば、その順に並べてア・イ・ウ…を振る。なければ元の順に①②③…
+function judgeHTML(q, hidden, order) {
   const list = judgeOf(q);
   if (!list) return '';
+  const useOrder = Array.isArray(order) && order.length === list.length;
+  const rows = useOrder ? order.map((ci, pos) => ({ ...list[ci], mark: KANA[pos] || String(pos + 1) }))
+    : list.map((it, i) => ({ ...it, mark: CIRCLED[i] || String(i + 1) }));
   return `<section class="judge" data-judge ${hidden ? 'hidden' : ''} aria-label="選択肢の正誤">
     <h2>選択肢の○✕</h2>
-    <ol>${list.map((it, i) => `<li class="${it.ok ? 'ok' : 'ng'}${it.answer ? ' ans' : ''}">
+    <ol>${rows.map((it) => `<li class="${it.ok ? 'ok' : 'ng'}${it.answer ? ' ans' : ''}">
       <span class="jm">${it.ok ? '○' : '✕'}</span>
-      <div class="jt"><span class="jn">${CIRCLED[i] || i + 1}</span>${choiceHTML(it.text)}
+      <div class="jt"><span class="jn">${it.mark}</span>${choiceHTML(it.text)}
         ${!it.ok && it.fix ? `<p class="jf"><b>正しくは</b>${choiceHTML(it.fix)}</p>` : ''}</div></li>`).join('')}</ol>
   </section>`;
 }
@@ -827,11 +884,10 @@ function viewInput(s, q, counter) {
     </div>
     <article class="qtext input">${textHTML}${figuresHTML(q.figures)}</article>
     ${restHTML}
-    ${judgeHTML(q, !c.shown[0])}
+    ${judgeHTML(q, !c.shown[0], c.orders && c.orders[0])}
     <section class="explain" aria-label="解説">
       <h2>解説 ${bmLineBtn(q.id)}</h2>
-      ${q.explanation ? rich(q.explanation) : '<p>解説はありません。</p>'}
-      ${figuresHTML(q.explanationFigures)}
+      ${explainHTML(q, c.orders && c.orders[0])}
     </section>
     <div class="actionbar"><div class="inner">
       ${prevBtnHTML(s)}
@@ -1247,6 +1303,17 @@ function viewSettings() {
     </section>
 
 
+    <section class="section" id="today">
+      <h2>今日の解答を共有</h2>
+      <p>今日（${localDay(Date.now())}）解いた ${todayHistory().length} 件ぶんの、問題番号・選んだ符号・正誤・時刻だけを書き出します。問題文・選択肢文・解説は入らないので、勉強仲間と答え合わせをするときに送れます。符号は問題データの元の番号（電験は (1)〜(5)、工担は ①〜）です。</p>
+      ${canShareFiles() ? `<button class="btn primary block" data-act="share-today">${I.upload}今日の解答を共有</button><div style="height:8px"></div>` : ''}
+      <div class="row">
+        <button class="btn" data-act="export-today">${I.download}書き出す</button>
+        ${typeof driveSaveToday === 'function' ? `<button class="btn" data-act="drive-today">${I.upload}Drive に保存</button>` : ''}
+      </div>
+      <p class="fine">Drive に保存すると、Drive の「denken3-drill」フォルダに「denken3-today-日付.json」として置きます（同じ日は上書き）。</p>
+    </section>
+
     ${typeof driveSettingsHTML === 'function' ? driveSettingsHTML() : ''}
 
     <section class="section">
@@ -1303,6 +1370,11 @@ function viewSettings() {
   $('[data-act="import-paste"]').addEventListener('click', () => importText($('[data-act="import-text"]').value));
   $('[data-act="export"]').addEventListener('click', () => exportBackup(false));
   $('[data-act="share"]')?.addEventListener('click', () => exportBackup(true));
+  $('[data-act="export-today"]').addEventListener('click', () => exportToday(false));
+  $('[data-act="share-today"]')?.addEventListener('click', () => exportToday(true));
+  $('[data-act="drive-today"]')?.addEventListener('click', () => {
+    if (typeof driveRun === 'function') driveRun('今日の解答を Drive に保存しています…', driveSaveToday);
+  });
   $('[data-act="export-history"]').addEventListener('click', () => exportHistory(false));
   $('[data-act="share-history"]')?.addEventListener('click', () => exportHistory(true));
   showUsage();
@@ -1487,6 +1559,49 @@ function historyPayload() {
     count: history.length,
     history,
   };
+}
+
+// 端末のローカル日付（YYYY-MM-DD）
+function localDay(t) {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function todayHistory(now = Date.now()) {
+  const day = localDay(now);
+  return (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at && localDay(h.at) === day);
+}
+// 今日の解答だけの history-v1（scope: 'day'）。問題文・選択肢文・解説は入れない。
+// marks は選んだ選択肢の元の番号（電験は (1)〜(5)、工担は ①〜）。picks と同じく元の並びで、画面のア・イ・ウではない。
+function todayPayload(now = Date.now()) {
+  const list = todayHistory(now);
+  if (!list.length) return null;
+  const history = list.map((h) => ({
+    id: h.id, at: h.at, ok: h.ok,
+    picks: Array.isArray(h.picks) ? h.picks.slice() : [],
+    marks: (Array.isArray(h.picks) ? h.picks : []).map((i) => (Number.isInteger(i) ? origMark(h.subject, i) : null)),
+    results: Array.isArray(h.results) ? h.results.slice() : [],
+    mode: h.mode, subject: h.subject,
+  }));
+  return {
+    format: 'denken3-drill/history-v1',
+    scope: 'day',
+    date: localDay(now),
+    app: APP_VERSION,
+    exportedAt: new Date(now).toISOString(),
+    count: history.length,
+    history,
+  };
+}
+function todayFileName(now = Date.now()) { return `denken3-today-${localDay(now).replace(/-/g, '')}.json`; }
+
+async function exportToday(share) {
+  await store.flush();
+  const payload = todayPayload();
+  if (!payload) { toast('今日はまだ解いた問題がありません'); return; }
+  const r = await saveJSONFile(todayFileName(), payload, share, `電験三種ドリル ${payload.date} の解答`);
+  if (r === 'shared') toast(`今日の解答（${payload.count}件）を共有しました`);
+  else if (r === 'downloaded') toast(`今日の解答（${payload.count}件）を書き出しました`);
+  else if (r === 'failed') toast('共有できませんでした。「書き出す」を使ってください');
 }
 
 async function exportHistory(share) {

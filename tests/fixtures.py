@@ -23,7 +23,7 @@ QUESTIONS = [
         "text": "次の文章のうち、誤っているものは、{{1}}である。",
         "blanks": [{"label": "1", "choices": ["電圧の単位はボルトである。", "電流の単位はオームである。", "抵抗の単位はオームである。"],
                     "answer": 1, "fixes": [None, "電流の単位はアンペアである。", None]}],
-        "explanation": "テスト。",
+        "explanation": "(2) が誤り。式 $f(2)$ はそのまま。",
     },
     {
         "id": "t-q3", "subject": "電力", "unit": "テスト単元B", "source": "テスト 3", "order": 3, "bookmark": True,
