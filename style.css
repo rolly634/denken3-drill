@@ -255,8 +255,11 @@ button.slot { font: inherit; font-weight: 700; cursor: pointer; vertical-align: 
 .fig-svg .bg { fill: var(--surface); }
 /* PDF から切り出した図（線の濃さを透明度で持つ PNG）。ダークモードでは白黒を反転する */
 .fig-svg image.ink { image-rendering: auto; }
-:root[data-theme="dark"] .fig-svg image.ink { filter: invert(1); }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .fig-svg image.ink { filter: invert(1); } }
+/* 黒線の画像の図は、明るい画面でも暗い画面でも白い台の上に出す。
+   （暗い画面で色を反転する方法は iPad などの Safari で効かず、図が沈んでいた） */
+.figure.has-ink, .explain .figure.has-ink, .zoom-inner.has-ink { background: #fff; color: #111; padding: 12px; border-radius: 12px; }
+.choice-fig.has-ink { display: inline-block; background: #fff; color: #111; padding: 6px; border-radius: 8px; }
+.figure.has-ink figcaption { color: #444; }
 .fig-svg .soft { fill: var(--surface-2); }
 .fig-svg .accent { stroke: var(--accent); }
 .fig-svg .accent-fill { fill: var(--accent); stroke: none; }

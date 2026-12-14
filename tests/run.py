@@ -510,6 +510,27 @@ def list_search(P):
     assert P.pg.locator('#listbody .chips.kinds').count() == 1 and len(rows()) == 4
 
 
+@test
+def figure_white_panel(P):
+    # 作りものの図：黒線の画像だけの図（ink）と、線で描いた図。暗い画面で、画像の図だけ白い台に乗る
+    png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    ink = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><image class="ink" href="{png}" width="10" height="10"/></svg>'
+    vec = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><line x1="0" y1="0" x2="10" y2="10" stroke="currentColor"/></svg>'
+    q = {"id": "f-q1", "subject": "理論", "unit": "図テスト", "source": "図 1", "order": 1, "text": "図テスト{{1}}",
+         "blanks": [{"label": "1", "choices": ["あ", "い"], "answer": 0}], "explanation": "", "figures": [ink, vec]}
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "図テスト", "questions": [q]}, ensure_ascii=False))
+    P.js("()=>{document.documentElement.dataset.theme='dark'}")
+    P.js("()=>startSession('list',['f-q1'],0)"); P.pg.wait_for_timeout(300)
+    P.js("()=>{document.documentElement.dataset.theme='dark'}")
+    figs = P.js("()=>[...document.querySelectorAll('.qtext .figure')].map((f)=>[f.classList.contains('has-ink'), getComputedStyle(f).backgroundColor, getComputedStyle(f.querySelector('image')||f).filter])")
+    assert len(figs) == 2, figs
+    assert figs[0][0] and figs[0][1] == "rgb(255, 255, 255)" and figs[0][2] == "none", figs
+    assert not figs[1][0] and figs[1][1] != "rgb(255, 255, 255)", figs
+    # 拡大しても白い台のまま
+    P.pg.click(".qtext .figure.has-ink"); P.pg.wait_for_timeout(200)
+    assert P.js("()=>getComputedStyle(document.querySelector('.zoom-inner')).backgroundColor") == "rgb(255, 255, 255)"
+
+
 # ---------------- 画面がひととおり開くか ----------------
 @test
 def all_screens_render(P):
