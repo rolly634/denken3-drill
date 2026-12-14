@@ -152,6 +152,10 @@ a { color: var(--accent); }
 /* ---------- lists ---------- */
 .group-h { margin: 18px 0 6px; font-size: 13px; font-weight: 700; color: var(--ink-3); letter-spacing: .04em; }
 .qlist { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+/* 画面の外の行は描くのを後回しにする（1000問を超える一覧でも速く開くように） */
+.qlist > li { content-visibility: auto; contain-intrinsic-size: auto 76px; }
+.qsearch { margin: 2px 0 10px; }
+.qsearch input { width: 100%; min-height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 16px; }
 .qrow { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 0; background: none; text-align: left; border-top: 1px solid var(--line); }
 li:first-child > .qrow { border-top: 0; }
 .qrow:active { background: var(--surface-2); }
