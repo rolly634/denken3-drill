@@ -15,8 +15,11 @@ const DRIVE_FOLDER = 'denken3-drill';
 const DRIVE_API = 'https://www.googleapis.com/';
 // 回答履歴の保存先（いつも同じ名前。アプリが作ったファイルなら上書きする）
 const DRIVE_HISTORY_NAME = 'denken3-history-latest.json';
+// 書き込みの予備の置き場。drive.file の権限では、自分で作ったフォルダ（Drive の画面で作ったもの）の中に
+// アプリがファイルを作れないことがある。そのときはアプリが自分で作るこのフォルダ（マイドライブ直下）に置く。
+const DRIVE_SAVE_FOLDER = 'denken3-drill-保存';
 
-const drive = { token: '', exp: 0, files: null, busy: '', err: '', folderId: '' };
+const drive = { token: '', exp: 0, files: null, busy: '', err: '', folderId: '', saveFolderId: '', mainDenied: false };
 
 function driveLoadGis() {
   return new Promise((resolve, reject) => {
@@ -60,7 +63,9 @@ async function driveFetch(path, opt = {}) {
   if (!res.ok) {
     let m = '';
     try { m = (await res.json()).error.message; } catch (e) { /* noop */ }
-    throw new Error(`Drive エラー（${res.status}）${m ? `：${m}` : ''}`);
+    const err = new Error(`Drive エラー（${res.status}）${m ? `：${m}` : ''}`);
+    err.status = res.status;
+    throw err;
   }
   return res;
 }
@@ -79,12 +84,32 @@ async function driveFolder(create) {
   return drive.folderId;
 }
 
-async function driveList() {
-  const fid = await driveFolder(false);
-  if (!fid) return [];
+// 予備の置き場（DRIVE_SAVE_FOLDER）を探す。create のときは無ければ作る。
+async function driveSaveFolders() {
+  const q = encodeURIComponent(`name='${DRIVE_SAVE_FOLDER}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+  const r = await (await driveFetch(`drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime desc&pageSize=10`)).json();
+  return (r.files || []).filter((f) => f.name === DRIVE_SAVE_FOLDER).map((f) => f.id);
+}
+async function driveMakeSaveFolder() {
+  const made = await (await driveFetch('drive/v3/files?fields=id', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: DRIVE_SAVE_FOLDER, mimeType: 'application/vnd.google-apps.folder' }),
+  })).json();
+  drive.saveFolderId = made.id;
+  return made.id;
+}
+
+async function driveListIn(fid) {
   const q = encodeURIComponent(`'${fid}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`);
   const r = await (await driveFetch(`drive/v3/files?q=${q}&fields=files(id,name,modifiedTime,size)&orderBy=modifiedTime desc&pageSize=50`)).json();
   return (r.files || []).filter((f) => /\.json$/i.test(f.name));
+}
+// 「denken3-drill」と予備の置き場の両方の .json を、新しい順に並べる。
+async function driveList() {
+  const ids = [await driveFolder(false), ...(await driveSaveFolders())].filter(Boolean);
+  const all = [];
+  for (const id of [...new Set(ids)]) all.push(...(await driveListIn(id)));
+  return all.sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime)));
 }
 
 /* ---------- 画面 ---------- */
@@ -101,7 +126,7 @@ function driveBoxHTML() {
         return `<li><div class="drive-f"><b>${esc(f.name)}</b><span>${esc(driveKind(f.name))} ・ ${driveDate(f.modifiedTime)}${f.size ? ` ・ ${fmtBytes(Number(f.size))}` : ''}${isNew ? ' ・ <em>新しい版</em>' : ''}</span></div>
           ${driveKind(f.name) === '回答履歴' ? '' : `<button class="btn" data-drive="get" data-id="${esc(f.id)}" data-name="${esc(f.name)}" ${drive.busy ? 'disabled' : ''}>取り込む</button>`}</li>`;
       }).join('')}</ul>`
-      : `<p class="fine">Drive に「${DRIVE_FOLDER}」フォルダが見つからないか、中に .json ファイルがありません。</p>`;
+      : `<p class="fine">Drive の「${DRIVE_FOLDER}」「${DRIVE_SAVE_FOLDER}」フォルダに .json ファイルが見つかりません。</p>`;
   }
   return `${drive.busy ? `<p class="drive-busy">${esc(drive.busy)}</p>` : ''}${drive.err ? `<p class="drive-err">${esc(drive.err)}</p>` : ''}${list}`;
 }
@@ -111,7 +136,7 @@ function driveSettingsHTML() {
   const hs = store.d.ui.lastHistoryDrive;
   return `<section class="section" id="drive">
       <h2>Google Drive</h2>
-      <p>Google でログインして、Drive の「${DRIVE_FOLDER}」フォルダにある問題のまとめパックを取り込めます。「Drive に保存」で、バックアップを同じフォルダに保存できます。${lp ? `<br>最後に取り込んだパック：${esc(lp.title || '（名前なし）')}（${driveDate(new Date(lp.at).toISOString())}）` : ''}</p>
+      <p>Google でログインして、Drive の「${DRIVE_FOLDER}」フォルダにある問題のまとめパックを取り込めます。「Drive に保存」で、バックアップを同じフォルダに保存できます（そのフォルダに入れられないときは「${DRIVE_SAVE_FOLDER}」フォルダに置きます）。${lp ? `<br>最後に取り込んだパック：${esc(lp.title || '（名前なし）')}（${driveDate(new Date(lp.at).toISOString())}）` : ''}</p>
       <div class="row">
         <button class="btn primary" data-drive="list" ${drive.busy ? 'disabled' : ''}>${I.download}Drive を見る</button>
         <button class="btn" data-drive="backup" ${drive.busy ? 'disabled' : ''}>${I.upload}Drive に保存</button>
@@ -131,7 +156,11 @@ function driveRefresh() {
 
 async function driveRun(label, fn) {
   drive.busy = label; drive.err = ''; driveRefresh();
-  try { await fn(); } catch (e) { drive.err = e.message || String(e); }
+  toast(label); // ボタンが Drive の欄から離れていても、動いていることが分かるように
+  try { await fn(); } catch (e) {
+    drive.err = e.message || String(e);
+    toast(`保存・読み込みできませんでした：${drive.err}`, 8000); // 失敗はボタンの近くでも見えるように
+  }
   drive.busy = '';
   driveRefresh();
 }
@@ -159,26 +188,25 @@ function driveBindSettings() {
 
 async function driveBackup() {
   await store.flush();
-  const fid = await driveFolder(true);
   const d = new Date();
   const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
   const name = `denken3-backup-${stamp}.json`;
   const body = JSON.stringify({ format: 'denken3-drill/backup-v1', app: APP_VERSION, exportedAt: d.toISOString(), data: store.d });
-  const boundary = `b${Date.now()}`;
-  const meta = JSON.stringify({ name, parents: [fid], mimeType: 'application/json' });
-  const payload = new Blob([`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n`, body, `\r\n--${boundary}--`]);
-  await driveFetch('upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body: payload });
+  const where = await driveWrite(name, body, false);
   store.d.ui.lastBackup = Date.now(); store.save();
-  toast(`Drive に保存しました：${name}`);
+  toast(`Drive の「${where}」に保存しました：${name}`, 5000);
   if (drive.files) drive.files = await driveList();
   setTimeout(() => { if (document.getElementById('drive')) viewSettings(); }, 0); // 「最後のバックアップ」の表示を更新
 }
 
-// JSON を Drive の「denken3-drill」フォルダに決まった名前で保存する。
-// drive.file の権限では、このアプリが作ったファイルだけ上書きできる。上書きできなければ新しく作る。
-async function driveSaveNamed(name, payload) {
-  const fid = await driveFolder(true);
-  const body = JSON.stringify(payload);
+function driveCreateIn(fid, name, body) {
+  const boundary = `b${Date.now()}`;
+  const meta = JSON.stringify(fid ? { name, parents: [fid], mimeType: 'application/json' } : { name, mimeType: 'application/json' });
+  const blob = new Blob([`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n`, body, `\r\n--${boundary}--`]);
+  return driveFetch('upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body: blob });
+}
+// 同じ名前のファイルがフォルダにあれば上書きする（アプリが作ったものだけ上書きできる）。できたら true。
+async function driveOverwriteIn(fid, name, body) {
   const q = encodeURIComponent(`name='${name}' and '${fid}' in parents and trashed=false`);
   const r = await (await driveFetch(`drive/v3/files?q=${q}&fields=files(id)&orderBy=modifiedTime desc&pageSize=10`)).json();
   for (const f of r.files || []) {
@@ -186,16 +214,40 @@ async function driveSaveNamed(name, payload) {
       await driveFetch(`upload/drive/v3/files/${encodeURIComponent(f.id)}?uploadType=media&fields=id`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body,
       });
-      return 'updated';
+      return true;
     } catch (e) {
       if (/ログインが切れました/.test(e.message)) throw e; // それ以外（アプリが作ったものではない等）は次へ
     }
   }
-  const boundary = `b${Date.now()}`;
-  const meta = JSON.stringify({ name, parents: [fid], mimeType: 'application/json' });
-  const blob = new Blob([`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n`, body, `\r\n--${boundary}--`]);
-  await driveFetch('upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body: blob });
-  return 'created';
+  return false;
+}
+const driveDenied = (e) => e && (e.status === 403 || e.status === 404);
+// ファイルを書く。まず「denken3-drill」に、入れられなければ予備の置き場に。置いたフォルダの名前を返す。
+async function driveWrite(name, body, overwrite) {
+  if (!drive.mainDenied) {
+    const fid = await driveFolder(true);
+    try {
+      if (overwrite && await driveOverwriteIn(fid, name, body)) return DRIVE_FOLDER;
+      await driveCreateIn(fid, name, body);
+      return DRIVE_FOLDER;
+    } catch (e) {
+      if (!driveDenied(e)) throw e;
+      drive.mainDenied = true; // このあとは最初から予備の置き場へ
+    }
+  }
+  const ids = drive.saveFolderId ? [drive.saveFolderId] : await driveSaveFolders();
+  for (const sid of ids) {
+    try {
+      if (overwrite && await driveOverwriteIn(sid, name, body)) { drive.saveFolderId = sid; return DRIVE_SAVE_FOLDER; }
+      await driveCreateIn(sid, name, body);
+      drive.saveFolderId = sid;
+      return DRIVE_SAVE_FOLDER;
+    } catch (e) {
+      if (!driveDenied(e)) throw e; // 同じ名前でも自分で作ったフォルダには入れられない → 次へ
+    }
+  }
+  await driveCreateIn(await driveMakeSaveFolder(), name, body);
+  return DRIVE_SAVE_FOLDER;
 }
 
 // 回答履歴（history-v1）を Drive の決まった名前のファイルに保存する。
@@ -203,9 +255,9 @@ async function driveSaveHistory() {
   await store.flush();
   const payload = historyPayload();
   if (!payload) { toast('まだ回答履歴がありません'); return; }
-  await driveSaveNamed(DRIVE_HISTORY_NAME, payload);
+  const where = await driveWrite(DRIVE_HISTORY_NAME, JSON.stringify(payload), true);
   store.d.ui.lastHistoryDrive = Date.now(); store.save();
-  toast(`回答履歴（${payload.count}件）を Drive に保存しました：${DRIVE_HISTORY_NAME}`);
+  toast(`回答履歴（${payload.count}件）を Drive の「${where}」に保存しました：${DRIVE_HISTORY_NAME}`, 5000);
   if (drive.files) drive.files = await driveList();
 }
 
@@ -215,7 +267,7 @@ async function driveSaveToday() {
   const payload = todayPayload();
   if (!payload) { toast('今日はまだ解いた問題がありません'); return; }
   const name = todayFileName();
-  await driveSaveNamed(name, payload);
-  toast(`今日の解答（${payload.count}件）を Drive に保存しました：${name}`);
+  const where = await driveWrite(name, JSON.stringify(payload), true);
+  toast(`今日の解答（${payload.count}件）を Drive の「${where}」に保存しました：${name}`, 5000);
   if (drive.files) drive.files = await driveList();
 }
