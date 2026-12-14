@@ -370,7 +370,7 @@ def today_export_and_drive(P):
     perms = []
     P.ctx.route("https://www.googleapis.com/**", api)
     # 後から足したルートが先に効く
-    P.ctx.route("https://www.googleapis.com/drive/v3/files/*/permissions*", lambda r: (perms.append((r.request.url, r.request.post_data or "")), r.fulfill(body='{"id":"anyoneWithLink"}', content_type="application/json")))
+    P.ctx.route("https://www.googleapis.com/drive/v3/files/*/permissions*", lambda r: (perms.append((r.request.method, r.request.url)), r.fulfill(body='{"id":"anyoneWithLink"}', content_type="application/json")))
     P.paste(F.pack_file())
     P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
     P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
@@ -394,29 +394,15 @@ def today_export_and_drive(P):
     # Drive に保存
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
     P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(800)
-    assert posts and posts[0][0] == "POST", posts
-    body = posts[0][1]
+    days = [p for p in posts if "denken3-today-" in p[1]]
+    assert days and days[0][0] == "POST", posts
+    body = days[0][1]
     assert f"denken3-today-{today.replace('-', '')}.json" in body and '"scope":"day"' in body and "F1" in body
     assert "抵抗" not in body
     assert not P.pg.query_selector(".drive-err")
-    # 直近7日の共有ファイル：作って、そのファイルだけリンク共有にする。2日前の回答は入り、問題文は入らない
-    share = [p for p in posts if "denken3-回答_最新.json" in p[1]]
-    assert len(share) == 1 and share[0][0] == "POST", posts
-    sb = share[0][1]
-    assert '"scope":"week"' in sb and '"count":2' in sb and "抵抗" not in sb and "オームの法則" not in sb, sb
-    assert len(perms) == 1 and "/files/T1/permissions" in perms[0][0], perms
-    pj = json.loads(perms[0][1])
-    assert pj == {"type": "anyone", "role": "reader", "allowFileDiscovery": False}, pj
-    P.pg.wait_for_timeout(300)
-    assert P.js("()=>[store.d.ui.shareFileId, store.d.ui.shareReady]") == ["T1", True]
-    assert P.pg.input_value('[data-act="share-url"]') == "https://drive.google.com/file/d/T1/view?usp=sharing"
-    # 2回目：同じファイルを上書き（新しく作らない・共有設定もやり直さない）
-    posts.clear()
-    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
-    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(800)
-    assert [p for p in posts if p[0] == "PATCH"] and not [p for p in posts if p[0] == "POST" and "denken3-回答_最新.json" in p[1]], posts
-    assert len(perms) == 1
-    assert not P.pg.query_selector(".drive-err")
+    # v1.23.4 の共有ファイルはもう書かない・リンク共有もしない
+    assert not [p for p in posts if "denken3-回答_最新.json" in p[1]], posts
+    assert not perms, perms
 
 
 @test
@@ -454,7 +440,8 @@ def drive_fallback_folder(P):
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
     P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
     ups = [c for c in calls if c[0] == "POST" and "upload/drive" in c[1]]
-    assert len(ups) >= 2 and '"F1"' in ups[0][2] and '"S1"' in ups[1][2] and "denken3-today-" in ups[1][2], [c[:2] for c in calls]
+    day = [c for c in ups if "denken3-today-" in c[2]]
+    assert len(ups) >= 2 and '"F1"' in ups[0][2] and day and '"S1"' in day[0][2], [c[:2] for c in calls]
     assert "denken3-drill-保存" in P.toast(), P.toast()
     assert not P.pg.query_selector(".drive-err")
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
@@ -488,8 +475,8 @@ def drive_merge_devices(P):
         req = route.request
         u = urllib.parse.unquote(req.url)
         if "/permissions" in u:
-            perms.append(u)
-            return route.fulfill(body='{"id":"anyoneWithLink"}', content_type="application/json")
+            perms.append((req.method, u))
+            return route.fulfill(status=204, body="")
         if req.method == "PATCH":
             fid = u.split("/files/")[1].split("?")[0]
             patches[fid] = req.post_data or ""
@@ -513,16 +500,185 @@ def drive_merge_devices(P):
     P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
     P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
     P.open("#/settings")
-    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); store.d.ui.shareFileId='W1'; store.d.ui.shareReady=true; }")
     P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(1000)
     assert not P.pg.query_selector(".drive-err"), P.pg.inner_text("#drive")
     me = P.js("()=>store.d.ui.deviceId")
     day = json.loads(patches["D1"])
     assert sorted(h["id"] for h in day["history"]) == ["t-q1", "x-q8"] and day["count"] == 2, day
     assert sorted(day["devices"]) == sorted(["dOTHER", me])
-    week = json.loads(patches["W1"])
-    assert sorted(h["id"] for h in week["history"]) == ["t-q1", "x-q9"] and week["count"] == 2, week
-    assert P.js("()=>store.d.ui.shareFileId") == "W1" and len(perms) == 1
+    # v1.23.4 の共有ファイル：リンク共有を外す（1 回だけ）。中身はもう書かない
+    assert "W1" not in patches
+    assert perms == [("DELETE", "https://www.googleapis.com/drive/v3/files/W1/permissions/anyoneWithLink")], perms
+    assert P.js("()=>[store.d.ui.shareStopped, store.d.ui.shareReady]") == [True, False]
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(1000)
+    assert len(perms) == 1
+
+
+@test
+def drive_sync_two_devices(P):
+    # スマホとタブレット：同期ファイルを読んで足し、この端末の分も足して書き戻す。消さない・何度やっても同じ
+    import time
+    now = int(time.time() * 1000)
+    other = [
+        {"id": "t-q1", "at": now - 50000, "ok": False, "picks": [2], "results": [False], "mode": "output", "subject": "理論", "device": "dOTHER", "marks": ["(3)"]},
+        {"id": "t-q1", "at": now - 40000, "ok": True, "picks": [1], "results": [True], "mode": "output", "subject": "理論", "device": "dOTHER"},
+        {"id": "x-q9", "at": now - 30000, "ok": False, "picks": [0], "results": [False], "mode": "output", "subject": "電力", "device": "dOTHER"}]
+    st = {"version": 5, "body": {"format": "denken3-drill/sync-v1", "history": other}, "bump": False}
+    created, patches, reads = [], [], []
+
+    def api(route):
+        req = route.request
+        u = urllib.parse.unquote(req.url)
+        if req.method == "POST" and "upload/" in u:
+            data = (req.post_data_buffer or b"").decode("utf-8", "replace")
+            created.append(data)
+            return route.fulfill(body=json.dumps({"id": f"B{len(created)}"}), content_type="application/json")
+        if req.method == "PATCH" and "/files/S1" in u:
+            st["body"] = json.loads(req.post_data or "{}"); st["version"] += 1; patches.append(st["body"])
+            return route.fulfill(body='{"id":"S1"}', content_type="application/json")
+        if "/files/S1?alt=media" in u:
+            reads.append(1)
+            return route.fulfill(body=json.dumps(st["body"]), content_type="application/json")
+        if "/files/S1?fields=version" in u:
+            if st["bump"]:  # 読んだあと、書く前に別の端末が書いた
+                st["bump"] = False; st["version"] += 1
+            return route.fulfill(body=json.dumps({"version": str(st["version"])}), content_type="application/json")
+        if "name='denken3-回答履歴_同期.json'" in u:
+            return route.fulfill(body=json.dumps({"files": [{"id": "S1", "name": "denken3-回答履歴_同期.json", "createdTime": "2026-12-01T00:00:00Z", "version": str(st["version"])}]}), content_type="application/json")
+        if "name='denken3-drill'" in u:
+            return route.fulfill(body='{"files":[{"id":"F1","name":"denken3-drill"}]}', content_type="application/json")
+        return route.fulfill(body='{"files":[]}', content_type="application/json")
+
+    P.ctx.route("https://www.googleapis.com/**", api)
+    P.paste(F.pack_file())
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const q=store.d.questions['t-q1']; const c=store.d.session.cur; c.picks=[q.blanks[0].answer]; grade(q); }")
+    me = P.js("()=>store.d.ui.deviceId")
+    assert P.js("()=>store.d.history[0].device") == me
+    P.open("#/settings")
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(1000)
+    assert not P.pg.query_selector(".drive-err"), P.pg.inner_text("#drive")
+    # 初めてなので、先にこの端末を丸ごとバックアップ（1 回だけ）
+    assert len(created) == 1 and f"denken3-backup-同期前-{me}-" in created[0], created
+    # Drive のファイル：3 件＋この端末の 1 件、2 台分
+    body = patches[-1]
+    assert body["format"] == "denken3-drill/sync-v1" and body["count"] == 4, body
+    assert sorted(body["devices"]) == sorted(["dOTHER", me])
+    # この端末：取り込んで、正誤と苦手克服を数え直す（誤→正→正 で苦手から外れる）
+    assert P.js("()=>store.d.history.length") == 4
+    assert P.js("()=>store.d.history.map((h)=>h.at).every((a,i,arr)=>!i||arr[i-1]<=a)")
+    p = P.js("()=>store.d.progress['t-q1']")
+    assert p["n"] == 3 and p["ok"] == 2 and p["streak"] == 2 and p["weak"] is False, p
+    assert P.js("()=>store.d.progress['x-q9'].weak") is True
+    assert "取り込み 3件" in P.pg.inner_text("#sync")
+    # 取り込んだ解答は、共有ファイルに書くときも元の端末の印のまま
+    assert P.js("()=>answersOnly(store.d.history).filter((h)=>h.device==='dOTHER').length") == 3
+    # もう一度：何も増えない・バックアップもしない
+    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
+    assert len(created) == 1 and P.js("()=>store.d.history.length") == 4 and patches[-1]["count"] == 4
+    assert P.js("()=>store.d.progress['t-q1'].n") == 3
+    # 書く前に別の端末が書いていたら、読み直してから書く
+    st["body"]["history"].append({"id": "t-q2", "at": now - 20000, "ok": True, "picks": [0], "results": [True], "mode": "output", "subject": "理論", "device": "dOTHER"})
+    st["bump"] = True
+    n0 = len(reads)
+    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
+    assert len(reads) - n0 == 2, len(reads) - n0
+    assert patches[-1]["count"] == 5 and P.js("()=>store.d.history.length") == 5
+    # 学習記録を消したあとは、前の解答を取り込み直さない（Drive からも消さない）
+    P.pg.click('[data-act="reset-progress"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
+    assert P.js("()=>store.d.history.length") == 0 and patches[-1]["count"] == 5
+    assert P.js("()=>store.d.ui.deviceId") == me
+
+
+@test
+def drive_sync_first_file(P):
+    # まだ同期ファイルが無い端末：「今日の解答」の Drive 保存で同期ファイルも作る。読めないファイルには書かない
+    created = []
+
+    def api(route):
+        req = route.request
+        u = urllib.parse.unquote(req.url)
+        if "/permissions" in u:
+            return route.fulfill(body='{"id":"anyoneWithLink"}', content_type="application/json")
+        if req.method == "POST" and "upload/" in u:
+            data = (req.post_data_buffer or b"").decode("utf-8", "replace")
+            created.append(data)
+            return route.fulfill(body=json.dumps({"id": f"N{len(created)}"}), content_type="application/json")
+        if "name='denken3-drill'" in u:
+            return route.fulfill(body='{"files":[{"id":"F1","name":"denken3-drill"}]}', content_type="application/json")
+        return route.fulfill(body='{"files":[]}', content_type="application/json")
+
+    P.ctx.route("https://www.googleapis.com/**", api)
+    P.paste(F.pack_file())
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
+    P.open("#/settings")
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(1200)
+    names = ["同期前" if "同期前" in c else "同期" if "回答履歴_同期" in c else "today" if "denken3-today-" in c else "share" if "回答_最新" in c else "?" for c in created]
+    assert names == ["同期前", "同期", "today"], names
+    sync = json.loads(created[1].split("\r\n\r\n")[-1].split("\r\n--")[0])
+    assert sync["format"] == "denken3-drill/sync-v1" and sync["count"] == 1, sync
+    assert '"parents":["F1"]' in created[1] or '"parents": ["F1"]' in created[1]
+    assert P.js("()=>store.d.ui.syncFileId") == "N2"
+    # 同期ファイルが読めない（中身が違う）ときは、書き戻さない
+    P.ctx.unroute("https://www.googleapis.com/**")
+    patched = []
+
+    def bad(route):
+        req = route.request
+        u = urllib.parse.unquote(req.url)
+        if req.method == "PATCH":
+            patched.append(u); return route.fulfill(body='{"id":"x"}', content_type="application/json")
+        if "name='denken3-回答履歴_同期.json'" in u:
+            return route.fulfill(body='{"files":[{"id":"S9","name":"denken3-回答履歴_同期.json","version":"1"}]}', content_type="application/json")
+        if "/files/S9?alt=media" in u:
+            return route.fulfill(body='{"hello":1}', content_type="application/json")
+        return route.fulfill(body='{"files":[]}', content_type="application/json")
+
+    P.ctx.route("https://www.googleapis.com/**", bad)
+    n = P.js("()=>store.d.history.length")
+    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
+    assert "読めませんでした" in P.pg.inner_text("#drive") and not patched
+    assert P.js("()=>store.d.history.length") == n
+
+
+@test
+def store_reopens_lost_db(P):
+    # iPad の Safari：裏に回したあと IndexedDB の接続が切れる → 開き直して書き直す（失敗の知らせを出さない）
+    P.paste(F.pack_file())
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ store.db.close(); }")
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
+    assert P.js("async()=>await store.flush()") is True
+    assert "失敗" not in (P.toast() or "")
+    P.reload()
+    assert P.js("()=>store.d.history.length") == 1 and P.js("()=>store.d.progress['t-q1'].n") == 1
+
+
+@test
+def drive_login_feedback(P):
+    # ログイン画面が開けない・戻ってこないとき、止まったままにせず理由を知らせる
+    P.paste(F.pack_file())
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
+    P.open("#/settings")
+    P.js("""()=>{ window.__asks=0; window.google={accounts:{oauth2:{initTokenClient:(o)=>({requestAccessToken:()=>{ window.__asks++; window.__o=o; }})}}}; drive.loginWait=500; }""")
+    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(100)
+    assert "ログイン画面" in P.toast(), P.toast()
+    assert P.js("()=>window.__asks") == 1  # 押してすぐ 1 回だけ出す
+    P.pg.wait_for_timeout(900)
+    assert "戻ってきませんでした" in P.toast(), P.toast()
+    assert "戻ってきませんでした" in P.pg.inner_text("#drive")
+    # ポップアップが止められたとき
+    P.js("""()=>{ window.google.accounts.oauth2.initTokenClient=(o)=>({requestAccessToken:()=>o.error_callback({type:'popup_failed_to_open'})}); }""")
+    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(300)
+    assert "開けませんでした" in P.toast(), P.toast()
 
 
 @test

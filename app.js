@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.23.4';
+const APP_VERSION = '1.24.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -121,7 +121,7 @@ const store = {
     this.dirty.add('state');
     const parts = [...this.dirty];
     this.dirty.clear();
-    const run = () => (this.db ? this.writeIdb(parts) : this.writeLs()).then((ok) => {
+    const run = () => (this.db ? this.writeIdbRetry(parts) : this.writeLs()).then((ok) => {
       if (!ok) parts.forEach((p) => this.dirty.add(p));
       if (ok && this.failed) this.failed = false;
       if (ok && this.db && !this.dirty.size) { try { localStorage.removeItem(PENDING_KEY); } catch (e) { /* noop */ } }
@@ -143,6 +143,20 @@ const store = {
     if (d.calc) { state.calc = Object.assign({}, d.calc); delete state.calc.templates; }
     return state;
   },
+  // iPad・iPhone の Safari は、アプリを裏に回したあと IndexedDB との接続が切れることがある
+  // （「Connection to Indexed Database server lost」など）。そのときは開き直して 1 回だけ書き直す。
+  async writeIdbRetry(parts) {
+    let r = await this.writeIdb(parts);
+    if (r.ok) return true;
+    try {
+      try { this.db.close(); } catch (e) { /* noop */ }
+      this.db = await idbOpen();
+      r = await this.writeIdb(parts);
+      if (r.ok) return true;
+    } catch (e) { r = { ok: false, err: e }; }
+    this.onFail(r.err);
+    return false;
+  },
   writeIdb(parts) {
     return new Promise((resolve) => {
       let tx;
@@ -154,10 +168,10 @@ const store = {
         if (parts.includes('questions')) os.put(d.questions, 'questions');
         if (parts.includes('cards')) os.put(d.cards, 'cards');
         if (parts.includes('calcTemplates')) os.put((d.calc && d.calc.templates) || {}, 'calcTemplates');
-      } catch (e) { this.onFail(e); resolve(false); return; }
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => { this.onFail(tx.error); resolve(false); };
-      tx.onabort = () => { this.onFail(tx.error); resolve(false); };
+      } catch (e) { resolve({ ok: false, err: e }); return; }
+      tx.oncomplete = () => resolve({ ok: true });
+      tx.onerror = () => resolve({ ok: false, err: tx.error });
+      tx.onabort = () => resolve({ ok: false, err: tx.error });
     });
   },
   writeLs() {
@@ -167,7 +181,10 @@ const store = {
   onFail(e) {
     if (this.failed) return;
     this.failed = true;
-    toast('保存できませんでした（端末の空き容量を確認してください）');
+    const name = e && (e.name || '') ;
+    const why = name === 'QuotaExceededError' ? '端末の空き容量が足りないようです'
+      : `ブラウザの保存領域に書けませんでした（${name || 'エラー'}${e && e.message ? `：${String(e.message).slice(0, 80)}` : ''}）。アプリを閉じて開き直してください`;
+    toast(`この端末への保存に失敗しました。${why}`, 9000);
     if (e) console.warn('save failed', e);
   },
 };
@@ -1081,7 +1098,7 @@ function grade(q) {
   store.d.progress[q.id] = p;
   // 回答履歴：順序と選んだ選択肢まで残す（前は正解→今は誤答、の抽出用）
   if (!Array.isArray(store.d.history)) store.d.history = [];
-  store.d.history.push({ id: q.id, at: p.at, ok, picks: c.picks.slice(), results: c.results.slice(), mode: s.mode, subject: q.subject });
+  store.d.history.push({ id: q.id, at: p.at, ok, picks: c.picks.slice(), results: c.results.slice(), mode: s.mode, subject: q.subject, device: deviceId() });
   s.stats.n += 1;
   if (ok) s.stats.ok += 1;
   c.graded = true;
@@ -1442,9 +1459,9 @@ function viewSettings() {
         ${typeof driveSaveToday === 'function' ? `<button class="btn" data-act="drive-today">${I.upload}Drive に保存</button>` : ''}
       </div>
       <p class="fine">Drive に保存すると、Drive の「denken3-drill」フォルダに「denken3-today-日付.json」として置きます（同じ日は上書き）。そのフォルダに入れられないときは「denken3-drill-保存」フォルダに置きます。</p>
-      <p class="fine">あわせて、直近7日の解答を「denken3-回答_最新.json」1つに上書きします。このファイルだけ「リンクを知っている人は見られる」にするので、リンクを一度渡せば、かおりや Claude がいつでも最新を読めます（中身は問題番号・選んだ符号・正誤・時刻だけ）。</p>
-      ${shareLinkHTML()}
     </section>
+
+    ${typeof driveSyncHTML === 'function' ? driveSyncHTML() : ''}
 
     ${typeof driveSettingsHTML === 'function' ? driveSettingsHTML() : ''}
 
@@ -1503,11 +1520,6 @@ function viewSettings() {
   $('[data-act="export"]').addEventListener('click', () => exportBackup(false));
   $('[data-act="share"]')?.addEventListener('click', () => exportBackup(true));
   $('[data-act="export-today"]').addEventListener('click', () => exportToday(false));
-  $('[data-act="copy-share"]')?.addEventListener('click', async () => {
-    const inp = $('[data-act="share-url"]');
-    try { await navigator.clipboard.writeText(inp.value); toast('共有リンクをコピーしました'); }
-    catch (e) { inp.select(); toast('リンクを選びました。長押しでコピーしてね'); }
-  });
   $('[data-act="share-today"]')?.addEventListener('click', () => exportToday(true));
   $('[data-act="drive-today"]')?.addEventListener('click', () => {
     if (typeof driveRun === 'function') driveRun('今日の解答を Drive に保存しています…', driveSaveToday);
@@ -1516,6 +1528,7 @@ function viewSettings() {
   $('[data-act="share-history"]')?.addEventListener('click', () => exportHistory(true));
   showUsage();
   if (typeof driveBindSettings === 'function') driveBindSettings();
+  if (typeof driveBindSync === 'function') driveBindSync();
   $('[data-act="restore"]').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (f) restoreBackup(await f.text());
@@ -1523,13 +1536,15 @@ function viewSettings() {
   $('[data-act="reset-progress"]').addEventListener('click', () => {
     if (!confirm('学習記録（正誤・苦手克服・続きから）を消します。ブックマークと問題は残ります。よろしいですか？')) return;
     store.d.progress = {}; store.d.history = []; store.d.session = null; store.d.lastSession = null;
+    store.d.ui.historyClearedAt = Date.now(); // 同期で前の解答が戻ってこないように
     store.d.cprog = {}; store.d.csession = null; store.d.clast = null;
     if (store.d.calc) store.d.calc = { templates: store.d.calc.templates };
     store.save(); toast('学習記録を消しました'); viewSettings();
   });
   $('[data-act="reset-all"]').addEventListener('click', () => {
     if (!confirm('問題・学習記録・ブックマークをすべて消します。元に戻せません。よろしいですか？')) return;
-    store.d = normalize(null); store.touch('all'); store.flush(); toast('すべてのデータを消しました'); viewSettings();
+    { const dev = store.d.ui.deviceId; store.d = normalize(null); store.d.ui.historyClearedAt = Date.now(); if (dev) store.d.ui.deviceId = dev; }
+    store.touch('all'); store.flush(); toast('すべてのデータを消しました'); viewSettings();
   });
 }
 
@@ -1561,7 +1576,7 @@ async function importText(text) {
   }
   if (data && data.format === 'denken3-drill/pack-v1') { await importPack(data); return; }
   if (data && data.format === 'denken3-drill/backup-v1') { toast('これはバックアップファイルです。「バックアップ → 読み込む」から読み込んでください'); return; }
-  if (data && data.format === 'denken3-drill/history-v1') { toast('これは回答履歴ファイルです。アプリには取り込めません'); return; }
+  if (data && (data.format === 'denken3-drill/history-v1' || data.format === 'denken3-drill/sync-v1')) { toast('これは回答履歴ファイルです。アプリには取り込めません'); return; }
   const list = Array.isArray(data) ? data : data && data.questions;
   if (!Array.isArray(list) || !list.length) { toast('問題が見つかりませんでした'); return; }
   const r = applyQuestions(list);
@@ -1732,7 +1747,7 @@ function answersOnly(list) {
     picks: Array.isArray(h.picks) ? h.picks.slice() : [],
     marks: (Array.isArray(h.picks) ? h.picks : []).map((i) => (Number.isInteger(i) ? origMark(h.subject, i) : null)),
     results: Array.isArray(h.results) ? h.results.slice() : [],
-    mode: h.mode, subject: h.subject, device,
+    mode: h.mode, subject: h.subject, device: h.device || device, // 別の端末から取り込んだ解答はその端末の印のまま
   }));
 }
 // Drive の同じファイルに別の端末が書いた解答と、この端末の解答を合わせる。
@@ -1743,6 +1758,47 @@ function mergeAnswers(remote, local, keep) {
   (Array.isArray(remote) ? remote : []).forEach((h) => { if (h && h.id && Number.isFinite(h.at) && keep(h)) m.set(key(h), h); });
   local.forEach((h) => m.set(key(h), h));
   return [...m.values()].sort((a, b) => a.at - b.at);
+}
+// 同期：別の端末の解答のうち、この端末にまだ無いものを回答履歴に足し、その問題の正誤・苦手克服を数え直す。
+// この端末の解答は消さない・書き換えない。「学習記録を消す」より前の解答は取り込まない。足した件数を返す。
+function applyImported(remote) {
+  if (!Array.isArray(store.d.history)) store.d.history = [];
+  const key = (h) => `${h.id}|${h.at}`;
+  const have = new Set(store.d.history.map(key));
+  const cleared = Number(store.d.ui.historyClearedAt) || 0;
+  const add = [];
+  (Array.isArray(remote) ? remote : []).forEach((h) => {
+    if (!h || typeof h.id !== 'string' || !Number.isFinite(h.at) || h.at <= cleared || have.has(key(h))) return;
+    have.add(key(h));
+    add.push({
+      id: h.id, at: h.at, ok: !!h.ok,
+      picks: Array.isArray(h.picks) ? h.picks.slice() : [],
+      results: Array.isArray(h.results) ? h.results.slice() : [],
+      mode: h.mode, subject: h.subject, device: h.device || '',
+    });
+  });
+  if (!add.length) return 0;
+  store.d.history.push(...add);
+  store.d.history.sort((a, b) => a.at - b.at);
+  const byQ = new Map();
+  add.forEach((h) => { if (!byQ.has(h.id)) byQ.set(h.id, []); byQ.get(h.id).push(h); });
+  byQ.forEach((news, id) => {
+    const p = Object.assign({ n: 0, ok: 0, streak: 0, weak: false }, store.d.progress[id] || {});
+    const all = store.d.history.filter((h) => h.id === id); // 時刻順
+    const hasNg = all.some((h) => !h.ok);
+    let tail = 0;
+    for (let i = all.length - 1; i >= 0 && all[i].ok; i--) tail += 1;
+    p.n += news.length;
+    p.ok += news.filter((h) => h.ok).length;
+    // 履歴に誤答があれば、最後の誤答からの連続正解で決める。誤答が無ければ、前の状態に正解が続いたものとして扱う
+    p.streak = hasNg ? tail : p.streak + news.length;
+    p.weak = (hasNg || p.weak) && p.streak < CLEAR_STREAK;
+    const last = all[all.length - 1];
+    if (!p.at || last.at >= p.at) { p.last = last.ok ? 'ok' : 'ng'; p.at = last.at; }
+    store.d.progress[id] = p;
+  });
+  store.save();
+  return add.length;
 }
 function todayPayload(now = Date.now()) {
   const list = todayHistory(now);
@@ -1760,7 +1816,7 @@ function todayPayload(now = Date.now()) {
 }
 function weekStart(now = Date.now()) { const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 6); return d.getTime(); }
 // 直近 7 日（今日を含む）の解答だけの history-v1（scope: 'week'）。中身は今日の分と同じく、番号・符号・正誤・時刻だけ。
-// 「リンクを知っている人は見られる」共有ファイル（denken3-回答_最新.json）に毎回上書きする。
+// （今は使っていない。v1.23.4 の共有ファイル用に作ったもの）
 function weekPayload(now = Date.now()) {
   const from = weekStart(now);
   const list = (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at && h.at >= from && h.at <= now);
@@ -1776,15 +1832,6 @@ function weekPayload(now = Date.now()) {
     count: history.length,
     history,
   };
-}
-const shareLinkURL = (id) => `https://drive.google.com/file/d/${encodeURIComponent(id)}/view?usp=sharing`;
-function shareLinkHTML() {
-  const id = store.d.ui.shareFileId;
-  if (!id || !store.d.ui.shareReady) return '';
-  const url = shareLinkURL(id);
-  return `<div class="sharelink"><p class="fine">直近7日の共有リンク（このリンクはずっと同じ）</p>
-    <input type="text" readonly value="${esc(url)}" data-act="share-url" aria-label="共有リンク">
-    <button class="btn block" data-act="copy-share">${I.upload}共有リンクをコピー</button></div>`;
 }
 function todayFileName(now = Date.now()) { return `denken3-today-${localDay(now).replace(/-/g, '')}.json`; }
 
@@ -1812,7 +1859,7 @@ async function exportHistory(share) {
 async function restoreBackup(text) {
   let data;
   try { data = JSON.parse(text); } catch (e) { toast('ファイルを読み取れませんでした'); return; }
-  if (data && data.format === 'denken3-drill/history-v1') {
+  if (data && (data.format === 'denken3-drill/history-v1' || data.format === 'denken3-drill/sync-v1')) {
     toast('これは回答履歴ファイルです。バックアップではありません');
     return;
   }
@@ -1822,7 +1869,9 @@ async function restoreBackup(text) {
   }
   const n = Object.keys(data.data.questions || {}).length;
   if (!confirm(`バックアップ（${n}問）で今のデータを置き換えます。よろしいですか？`)) return;
+  const dev = store.d.ui.deviceId;
   store.d = normalize(data.data);
+  if (dev) store.d.ui.deviceId = dev; // 別の端末のバックアップを読んでも、この端末の印はそのまま
   store.touch('all');
   if (!(await store.flush())) return;
   toast('バックアップを読み込みました');
