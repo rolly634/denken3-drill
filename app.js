@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.23.2';
+const APP_VERSION = '1.23.3';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -364,12 +364,12 @@ function openZoom(fig) {
 }
 
 let toastTimer = 0;
-function toast(msg) {
+function toast(msg, ms = 2600) {
   const t = document.getElementById('toast');
   t.textContent = msg;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
 }
 
 function topbar(title, sub = '', right = '', backHref = '#/') {
@@ -1441,7 +1441,7 @@ function viewSettings() {
         <button class="btn" data-act="export-today">${I.download}書き出す</button>
         ${typeof driveSaveToday === 'function' ? `<button class="btn" data-act="drive-today">${I.upload}Drive に保存</button>` : ''}
       </div>
-      <p class="fine">Drive に保存すると、Drive の「denken3-drill」フォルダに「denken3-today-日付.json」として置きます（同じ日は上書き）。</p>
+      <p class="fine">Drive に保存すると、Drive の「denken3-drill」フォルダに「denken3-today-日付.json」として置きます（同じ日は上書き）。そのフォルダに入れられないときは「denken3-drill-保存」フォルダに置きます。</p>
     </section>
 
     ${typeof driveSettingsHTML === 'function' ? driveSettingsHTML() : ''}

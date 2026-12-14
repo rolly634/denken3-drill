@@ -7,7 +7,7 @@
 Chrome を使うときは環境変数 CHROME=/usr/bin/google-chrome。
 問題データは tests/fixtures.py の作りものだけを使う（過去問は使わない）。
 """
-import functools, http.server, json, os, socketserver, sys, threading, traceback
+import functools, http.server, json, os, socketserver, sys, threading, traceback, urllib.parse
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -396,6 +396,56 @@ def today_export_and_drive(P):
     assert f"denken3-today-{today.replace('-', '')}.json" in body and '"scope":"day"' in body and "F1" in body
     assert "抵抗" not in body
     assert not P.pg.query_selector(".drive-err")
+
+
+@test
+def drive_fallback_folder(P):
+    # 自分で作った「denken3-drill」にはアプリが書けない（403）→「denken3-drill-保存」を作ってそこに置く
+    calls = []
+    state = {"save_folders": [], "fail_all": False}
+
+    def api(route):
+        req = route.request
+        u = req.url
+        q = urllib.parse.unquote(u)
+        body = req.post_data or ""
+        calls.append((req.method, u, body))
+        if state["fail_all"]:
+            return route.fulfill(status=500, body='{"error":{"message":"boom"}}', content_type="application/json")
+        if "upload/drive" in u and req.method == "POST":
+            if '"F1"' in body:
+                return route.fulfill(status=403, body='{"error":{"message":"insufficientParentPermissions"}}', content_type="application/json")
+            return route.fulfill(body='{"id":"T1"}', content_type="application/json")
+        if req.method == "POST":  # フォルダを作る
+            state["save_folders"] = [{"id": "S1", "name": "denken3-drill-保存"}]
+            return route.fulfill(body='{"id":"S1"}', content_type="application/json")
+        if "name='denken3-drill-保存'" in q:
+            return route.fulfill(body=json.dumps({"files": state["save_folders"]}), content_type="application/json")
+        if "name='denken3-drill'" in q:
+            return route.fulfill(body='{"files":[{"id":"F1","name":"denken3-drill"}]}', content_type="application/json")
+        return route.fulfill(body='{"files":[]}', content_type="application/json")
+
+    P.ctx.route("https://www.googleapis.com/**", api)
+    P.paste(F.pack_file())
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
+    P.open("#/settings")
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
+    ups = [c for c in calls if c[0] == "POST" and "upload/drive" in c[1]]
+    assert len(ups) == 2 and '"F1"' in ups[0][2] and '"S1"' in ups[1][2] and "denken3-today-" in ups[1][2], [c[:2] for c in calls]
+    assert "denken3-drill-保存" in P.toast(), P.toast()
+    assert not P.pg.query_selector(".drive-err")
+    # 2回目は最初から予備の置き場へ（F1 には行かない）
+    calls.clear()
+    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
+    ups = [c for c in calls if c[0] == "POST" and "upload/drive" in c[1]]
+    assert ups and all('"F1"' not in c[2] for c in ups), [c[:2] for c in calls]
+    # 失敗したら、ボタンの近くでも分かるように知らせる
+    state["fail_all"] = True
+    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
+    assert "できませんでした" in P.toast() and "500" in P.toast(), P.toast()
+    assert P.pg.query_selector(".drive-err")
 
 
 @test
