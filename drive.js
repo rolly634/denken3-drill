@@ -22,6 +22,13 @@ const DRIVE_SAVE_FOLDER = 'denken3-drill-保存';
 const DRIVE_SHARE_NAME = 'denken3-回答_最新.json';
 // スマホとタブレットの回答履歴をそろえるためのファイル。共有はしない（自分だけ）。全期間の解答が入る。
 const DRIVE_SYNC_NAME = 'denken3-回答履歴_同期.json';
+// かおりや Claude（Drive コネクタ）が読めるファイル。コネクタ側で作ったファイルなので、アプリは Google のファイル選択画面（Picker）で
+// 一度選んでもらって書けるようになる（drive.file の範囲。権限は広げない）。
+// Picker には API キーが要る。キーはこのサイト（とPickerの画面の docs.google.com）からだけ、Picker API だけに使えるよう Google Cloud で絞る。
+// 公開のコードに入るが、ほかのサイトからは使えない。空のあいだは「ファイルを選ぶ」を出さない。
+const DRIVE_PICKER_KEY = '';
+const DRIVE_APP_ID = '326647858563'; // Google Cloud のプロジェクト番号（クライアント ID の頭の数字。秘密ではない）
+const DRIVE_KAORI_NAME = 'denken3-回答_最新_共有用.json';
 
 const drive = { token: '', exp: 0, asking: null, files: null, busy: '', err: '', folderId: '', saveFolderId: '', mainDenied: false };
 
@@ -345,6 +352,11 @@ async function driveSyncFiles() {
 async function driveSyncRead(id) {
   const j = await (await driveFetch(`drive/v3/files/${encodeURIComponent(id)}?alt=media`)).json();
   if (!j || !Array.isArray(j.history)) throw new Error('同期ファイルの中身を読めませんでした（壊さないよう、書き込みはやめました）');
+  // もう 1 台で選んだ共有用ファイルを、この端末でも使う（選び直さなくてよい）
+  if (j.kaoriFileId && typeof j.kaoriFileId === 'string' && !store.d.ui.kaoriFileId) {
+    store.d.ui.kaoriFileId = j.kaoriFileId;
+    store.d.ui.kaoriFileName = typeof j.kaoriFileName === 'string' ? j.kaoriFileName.slice(0, 80) : DRIVE_KAORI_NAME;
+  }
   return j.history;
 }
 async function driveSyncVersion(id) {
@@ -358,6 +370,7 @@ function syncPayload(remote) {
     app: APP_VERSION,
     exportedAt: new Date().toISOString(),
     devices: [...new Set(history.map((h) => h.device).filter(Boolean))],
+    ...(store.d.ui.kaoriFileId ? { kaoriFileId: store.d.ui.kaoriFileId, kaoriFileName: store.d.ui.kaoriFileName || DRIVE_KAORI_NAME } : {}),
     count: history.length,
     history,
   };
@@ -400,13 +413,22 @@ async function driveSync() {
 }
 // 設定画面を描いたときに 1 回だけ呼ぶ（Drive の欄を描き直しても二重にならないよう、別にしている）
 function driveBindSync() {
+  const pk = document.querySelector('[data-drive="pick-kaori"]');
+  if (pk) pk.addEventListener('click', () => { if (!drive.busy) driveRun('共有ファイルを選んでいます…', driveChooseKaori); });
   const b = document.querySelector('[data-drive="sync"]');
   if (!b) return;
   b.addEventListener('click', () => {
     if (drive.busy) return;
     driveRun('もう 1 台の記録とそろえています…', async () => {
       const r = await driveSync();
-      toast(`そろえました：取り込み ${r.imported}件（Drive の記録 ${r.count}件、${r.devices}台分）`, 6000);
+      let k = '';
+      if (store.d.ui.kaoriFileId) {
+        try { const w = await driveSaveKaori(); if (w) k = `。共有用ファイルも直近7日（${w.count}件）に更新`; } catch (e) {
+          if (/ログインが切れました/.test(e.message)) throw e;
+          k = `。共有用ファイルはつまずきました（${e.message}）`;
+        }
+      }
+      toast(`そろえました：取り込み ${r.imported}件（Drive の記録 ${r.count}件、${r.devices}台分）${k}`, 7000);
       setTimeout(() => { if (document.getElementById('sync')) viewSettings(); }, 0);
     });
   });
@@ -419,8 +441,83 @@ function driveSyncHTML() {
       <p>Google Drive を通して、もう 1 台の端末で解いた記録（正誤・苦手克服・回答履歴）をこの端末に取り込み、この端末の分も渡します。両方の端末で、解き終わったら押してください。「今日の解答を共有」の「Drive に保存」でも一緒にそろえます。</p>
       <button class="btn primary block" data-drive="sync" ${drive.busy ? 'disabled' : ''}>${I.upload}記録をそろえる</button>
       <p class="fine">足すだけで消さないので、何度押しても、どちらの端末から先に押しても大丈夫です。2 台でほぼ同時に押すと、片方の分が次に押すまで届かないことがあります。Drive の「${DRIVE_SYNC_NAME}」は共有しません。初めて押すときは、この端末のデータを先に Drive にバックアップします。</p>
+      <h3>かおりと Claude に渡すファイル</h3>
+      ${drivePickerReady() ? `<button class="btn block" data-drive="pick-kaori" ${drive.busy ? 'disabled' : ''}>${I.upload}共有ファイルを選ぶ（初回だけ）</button>` : ''}
+      <p class="fine">${store.d.ui.kaoriFileId
+    ? `「${esc(store.d.ui.kaoriFileName || DRIVE_KAORI_NAME)}」を選んであります。「記録をそろえる」「Drive に保存」のたびに、直近7日の解答（番号・選んだ符号・正誤・時刻だけ）を書きます。${store.d.ui.lastKaori ? `最後に書いた：${driveDate(new Date(store.d.ui.lastKaori).toISOString())}` : ''}`
+    : drivePickerReady() ? `ボタンを押して、Drive の「${DRIVE_KAORI_NAME}」を選んでください。もう 1 台で選んであれば、「記録をそろえる」で自動で入ります。` : '準備中です（Google Cloud の API キー待ち）。'}</p>
       <p class="fine">この端末の印：${esc(deviceId())} ・ 回答履歴 ${mine}件${ls ? ` ・ 最後にそろえた：${driveDate(new Date(ls.at).toISOString())}（取り込み ${ls.imported}件、${ls.devices}台分）` : ''}</p>
     </section>`;
+}
+
+/* ---------- かおり・Claude に渡すファイル（Picker で一度選ぶ） ---------- */
+function drivePickerReady() { return !!DRIVE_PICKER_KEY; }
+function driveLoadPicker() {
+  return new Promise((resolve, reject) => {
+    const done = () => window.gapi.load('picker', { callback: resolve, onerror: () => reject(new Error('ファイル選択画面を読み込めませんでした')) });
+    if (window.google && google.picker) { resolve(); return; }
+    if (window.gapi) { done(); return; }
+    const sc = document.createElement('script');
+    sc.src = 'https://apis.google.com/js/api.js'; sc.async = true;
+    sc.onload = done;
+    sc.onerror = () => reject(new Error('ファイル選択画面を読み込めませんでした（通信を確認してね）'));
+    document.head.appendChild(sc);
+  });
+}
+// 選んでもらうまで待つ。選んだら { id, name }、閉じたら null。
+async function drivePickFile() {
+  if (!drivePickerReady()) throw new Error('ファイル選択画面の準備（API キー）がまだです');
+  const token = await driveToken();
+  await driveLoadPicker();
+  return new Promise((resolve) => {
+    const view = new google.picker.DocsView(google.picker.ViewId.DOCS)
+      .setMimeTypes('application/json').setQuery(DRIVE_KAORI_NAME).setMode(google.picker.DocsViewMode.LIST);
+    const picker = new google.picker.PickerBuilder()
+      .addView(view)
+      .setOAuthToken(token)
+      .setDeveloperKey(DRIVE_PICKER_KEY)
+      .setAppId(DRIVE_APP_ID)
+      .setTitle(`「${DRIVE_KAORI_NAME}」を選んでください`)
+      .setCallback((data) => {
+        const a = data[google.picker.Response.ACTION];
+        if (a === google.picker.Action.PICKED) {
+          const d = data[google.picker.Response.DOCUMENTS][0];
+          resolve({ id: d[google.picker.Document.ID], name: d[google.picker.Document.NAME] || '' });
+        } else if (a === google.picker.Action.CANCEL) resolve(null);
+      })
+      .build();
+    picker.setVisible(true);
+  });
+}
+async function driveChooseKaori() {
+  const f = await drivePickFile();
+  if (!f) { toast('ファイルは選ばれませんでした'); return; }
+  const ui = store.d.ui;
+  ui.kaoriFileId = f.id; ui.kaoriFileName = String(f.name || DRIVE_KAORI_NAME).slice(0, 80);
+  store.save();
+  const week = await driveSaveKaori();
+  const other = f.name && f.name !== DRIVE_KAORI_NAME ? `（名前が「${DRIVE_KAORI_NAME}」と違います。合っているか確かめてね）` : '';
+  toast(`「${ui.kaoriFileName}」に直近7日（${week ? week.count : 0}件）を書きました${other}`, 7000);
+  setTimeout(() => { if (document.getElementById('sync')) viewSettings(); }, 0);
+}
+// 選んだファイルに、直近7日の解答（番号・選んだ符号・正誤・時刻）を、読んで合わせてから上書きする。
+async function driveSaveKaori() {
+  const ui = store.d.ui;
+  if (!ui.kaoriFileId) return null;
+  const payload = weekPayload();
+  if (!payload) return null;
+  const from = weekStart();
+  driveMergeInto(payload, await driveReadAnswers(ui.kaoriFileId), (h) => h.at >= from);
+  try {
+    await drivePatch(ui.kaoriFileId, JSON.stringify(payload));
+  } catch (e) {
+    if (driveDenied(e)) {
+      throw new Error(`「${ui.kaoriFileName || DRIVE_KAORI_NAME}」に書けませんでした。この端末で「共有ファイルを選ぶ」を押して、もう一度選んでください`);
+    }
+    throw e;
+  }
+  ui.lastKaori = Date.now(); store.save();
+  return payload;
 }
 
 // 回答履歴（history-v1）を Drive の決まった名前のファイルに保存する。
@@ -451,7 +548,17 @@ async function driveSaveToday() {
   const old = (await driveFindIds(name))[0];
   if (old) driveMergeInto(payload, await driveReadAnswers(old), (h) => localDay(h.at) === payload.date);
   const { where } = await driveWrite(name, JSON.stringify(payload), true);
-  toast(`今日の解答（${payload.count}件）を「${where}」に保存しました${syncNote}`, 7000);
+  let kaoriNote = '';
+  if (store.d.ui.kaoriFileId) {
+    try {
+      const w = await driveSaveKaori();
+      if (w) kaoriNote = `。共有用ファイルも直近7日（${w.count}件）に更新しました`;
+    } catch (e) {
+      if (/ログインが切れました/.test(e.message)) throw e;
+      kaoriNote = `。共有用ファイルはつまずきました（${e.message}）`;
+    }
+  }
+  toast(`今日の解答（${payload.count}件）を「${where}」に保存しました${syncNote}${kaoriNote}`, 8000);
   if (drive.files) drive.files = await driveList();
   setTimeout(() => { if (document.getElementById('today')) viewSettings(); }, 0);
 }

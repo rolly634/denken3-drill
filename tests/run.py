@@ -682,6 +682,73 @@ def drive_login_feedback(P):
 
 
 @test
+def picker_kaori_file(P):
+    # かおり・Claude に渡すファイル：Picker で一度選ぶ → 直近7日を書く。もう 1 台は同期ファイルから id を受け取る
+    st = {"kpatch": [], "created": [], "deny": False, "sync": None}
+
+    def api(route):
+        req = route.request
+        u = urllib.parse.unquote(req.url)
+        if "/files/K1?alt=media" in u:
+            return route.fulfill(body=json.dumps({"note": "ここを上書きします", "records": []}, ensure_ascii=False), content_type="application/json")
+        if req.method == "PATCH" and "/files/K1" in u:
+            if st["deny"]:
+                return route.fulfill(status=404, body='{"error":{"message":"File not found"}}', content_type="application/json")
+            st["kpatch"].append(req.post_data or "")
+            return route.fulfill(body='{"id":"K1"}', content_type="application/json")
+        if req.method == "PATCH" and "/files/S1" in u:
+            st["sync"]["body"] = json.loads(req.post_data or "{}")
+            return route.fulfill(body='{"id":"S1"}', content_type="application/json")
+        if "/files/S1?alt=media" in u:
+            return route.fulfill(body=json.dumps(st["sync"]["body"]), content_type="application/json")
+        if "/files/S1?fields=version" in u:
+            return route.fulfill(body='{"version":"1"}', content_type="application/json")
+        if req.method == "POST" and "upload/" in u:
+            st["created"].append((req.post_data_buffer or b"").decode("utf-8", "replace"))
+            return route.fulfill(body=json.dumps({"id": f"N{len(st['created'])}"}), content_type="application/json")
+        if "name='denken3-回答履歴_同期.json'" in u and st["sync"]:
+            return route.fulfill(body='{"files":[{"id":"S1","name":"denken3-回答履歴_同期.json","version":"1"}]}', content_type="application/json")
+        if "name='denken3-drill'" in u:
+            return route.fulfill(body='{"files":[{"id":"F1","name":"denken3-drill"}]}', content_type="application/json")
+        return route.fulfill(body='{"files":[]}', content_type="application/json")
+
+    P.ctx.route("https://www.googleapis.com/**", api)
+    P.paste(F.pack_file())
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
+    # キーがまだ無いあいだは、ボタンを出さない
+    P.open("#/settings")
+    assert not P.pg.query_selector('[data-drive="pick-kaori"]') and "API キー待ち" in P.pg.inner_text("#sync")
+    # キーが入った（ここでは画面だけ差し替え）
+    P.js("()=>{ window.drivePickerReady=()=>true; window.drivePickFile=async()=>({id:'K1', name:'denken3-回答_最新_共有用.json'}); window.driveToken=()=>Promise.resolve('tok'); viewSettings(); }")
+    P.pg.click('[data-drive="pick-kaori"]'); P.pg.wait_for_timeout(800)
+    assert not P.pg.query_selector(".drive-err"), P.pg.inner_text("#drive")
+    assert len(st["kpatch"]) == 1
+    w = json.loads(st["kpatch"][0])
+    assert w["format"] == "denken3-drill/history-v1" and w["scope"] == "week" and w["count"] == 1, w
+    assert w["history"][0]["id"] == "t-q1" and "抵抗" not in st["kpatch"][0]
+    assert P.js("()=>store.d.ui.kaoriFileId") == "K1"
+    assert "選んであります" in P.pg.inner_text("#sync")
+    # 「記録をそろえる」で、共有用ファイルの id も同期ファイルに入る・共有用ファイルも更新
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(900)
+    syncs = [c for c in st["created"] if "回答履歴_同期" in c]
+    assert syncs and '"kaoriFileId":"K1"' in syncs[0], st["created"]
+    assert len(st["kpatch"]) == 2
+    # もう 1 台（選んでいない端末）：同期ファイルから受け取って書く
+    body = json.loads(syncs[0].split("\r\n\r\n")[-1].split("\r\n--")[0])
+    st["sync"] = {"body": body}
+    P.js("()=>{ delete store.d.ui.kaoriFileId; delete store.d.ui.kaoriFileName; store.save(); window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(900)
+    assert P.js("()=>store.d.ui.kaoriFileId") == "K1" and len(st["kpatch"]) == 3
+    # 書けない（この端末では選んでいない扱い）→ 選び直しを案内
+    st["deny"] = True
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); viewSettings(); }")
+    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
+    assert "共有ファイルを選ぶ" in P.toast(), P.toast()
+
+
+@test
 def pack_keeps_number(P):
     # 作りものの問題。出典に番号ありの問題・なしの問題・番号が変な問題
     qs = [

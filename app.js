@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.24.0';
+const APP_VERSION = '1.24.1';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -1816,7 +1816,7 @@ function todayPayload(now = Date.now()) {
 }
 function weekStart(now = Date.now()) { const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 6); return d.getTime(); }
 // 直近 7 日（今日を含む）の解答だけの history-v1（scope: 'week'）。中身は今日の分と同じく、番号・符号・正誤・時刻だけ。
-// （今は使っていない。v1.23.4 の共有ファイル用に作ったもの）
+// かおり・Claude に渡す共有用ファイル（driveSaveKaori）に書く中身
 function weekPayload(now = Date.now()) {
   const from = weekStart(now);
   const list = (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at && h.at >= from && h.at <= now);
