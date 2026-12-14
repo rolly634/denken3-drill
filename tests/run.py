@@ -431,6 +431,52 @@ def pack_keeps_number(P):
     assert "no" not in by["t-q1"], by["t-q1"]
 
 
+@test
+def kind_switch(P):
+    # 作りものの問題。kind あり・番号あり・教材の□・単元「過去問…」・どちらでもないもの
+    def q(i, **kw):
+        base = {"id": f"k-q{i}", "subject": "理論", "unit": "種類テスト", "source": f"テスト {i}", "order": i,
+                "text": f"種類テスト {i} の答えは{{{{1}}}}。", "blanks": [{"label": "1", "choices": ["あ", "い"], "answer": 0}], "explanation": ""}
+        base.update(kw); return base
+    qs = [q(1, kind="past"), q(2, no="T901"), q(3, source="理論 □9"), q(4, subject="電力", unit="過去問 テスト"),
+          q(5, kind="drill", no="T902"), q(6), q(7, kind="what")]
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "種類テスト", "questions": qs}, ensure_ascii=False))
+    kinds = P.js("()=>['k-q1','k-q2','k-q3','k-q4','k-q5','k-q6','k-q7'].map((id)=>kindOf(store.d.questions[id]))")
+    assert kinds == ["past", "past", "drill", "past", "drill", None, None], kinds
+    assert P.js("()=>[store.d.questions['k-q1'].kind, store.d.questions['k-q7'].kind ?? null]") == ["past", None]
+    # 一覧：切り替えで絞れて、選んだものを覚える
+    P.open("#/list")
+    assert P.pg.locator('.chips.kinds .chip').count() == 3
+    P.pg.click('.chips.kinds [data-v="drill"]'); P.pg.wait_for_timeout(200)
+    ids = P.js("()=>[...document.querySelectorAll('.qrow')].map((e)=>e.dataset.id)")
+    assert sorted(ids) == ["k-q3", "k-q5"], ids
+    P.reload(); P.open("#/list")
+    assert P.js("()=>store.d.ui.kind") == "drill"
+    assert P.pg.get_attribute('.chips.kinds [data-v="drill"]', "aria-pressed") == "true"
+    # ランダム演習：ドリルだけで回り続ける（一巡しても過去問が混ざらない）
+    P.open("#/random"); P.pg.click('[data-act="start"]'); P.pg.wait_for_timeout(300)
+    seen = set()
+    for _ in range(6):
+        seen.add(P.js("()=>store.d.session.queue[store.d.session.pos]"))
+        P.js("()=>nextQuestion()")
+    assert seen == {"k-q3", "k-q5"}, seen
+    assert P.js("()=>store.d.session.kind") == "drill"
+    # 過去問：科目チップも過去問の中だけで数える
+    P.open("#/random"); P.pg.click('.chips.kinds [data-v="past"]'); P.pg.wait_for_timeout(200)
+    assert "過去問・全科目（3問）" in P.pg.inner_text('[data-act="start"]')
+    P.pg.click('.chips:not(.kinds) [data-v="電力"]'); P.pg.wait_for_timeout(200)
+    assert "過去問・電力（1問）" in P.pg.inner_text('[data-act="start"]')
+    # どちらでもない問題は「すべて」でだけ出る
+    P.open("#/list"); P.pg.click('.chips.kinds [data-v="all"]'); P.pg.click('.chips:not(.kinds) [data-v="all"]'); P.pg.wait_for_timeout(200)
+    assert P.pg.locator('.qrow[data-id="k-q6"]').count() == 1
+    # 苦手克服：ドリルの苦手が無ければ、表示は「すべて」に戻る（覚えた選択は変えない）
+    P.js("()=>{ store.d.progress['k-q2']={weak:true,n:1,ok:0,last:'ng'}; store.d.ui.kind='drill'; store.save(); }")
+    P.open("#/weak")
+    assert P.pg.get_attribute('.chips.kinds [data-v="all"]', "aria-pressed") == "true"
+    assert P.pg.locator('.qrow[data-id="k-q2"]').count() == 1
+    assert P.js("()=>store.d.ui.kind") == "drill"
+
+
 # ---------------- 画面がひととおり開くか ----------------
 @test
 def all_screens_render(P):

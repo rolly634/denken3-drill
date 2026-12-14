@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.21.0';
+const APP_VERSION = '1.22.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -192,7 +192,7 @@ function normalize(raw) {
     bookmarks: Array.isArray(d.bookmarks) ? d.bookmarks : [],
     session: d.session || null,
     lastSession: d.lastSession || null,
-    ui: Object.assign({ subject: 'all', mode: 'output', cardSubject: 'all' }, d.ui || {}), // mode: output（演習）/ input（暗記）
+    ui: Object.assign({ subject: 'all', kind: 'all', mode: 'output', cardSubject: 'all' }, d.ui || {}), // mode: output（演習）/ input（暗記）
     // 公式カード
     cards: d.cards && typeof d.cards === 'object' ? d.cards : {},
     cprog: d.cprog && typeof d.cprog === 'object' ? d.cprog : {},
@@ -225,9 +225,23 @@ function compareQ(a, b) {
     || (a.order ?? 1e9) - (b.order ?? 1e9)
     || String(a.id).localeCompare(String(b.id), 'ja', { numeric: true });
 }
-function allQ(subject = 'all') {
+/* 過去問かドリルか。問題データの kind（'past'／'drill'）があればそれを使う。
+   無ければ、番号・出典・単元・id の形から見分ける（今あるパックは取り込み直さなくても分かれる）。
+   どちらとも言えないものは null で、「すべて」のときだけ出る */
+const KIND_LABEL = { all: 'すべて', past: '過去問', drill: 'ドリル' };
+function kindOf(q) {
+  if (q.kind === 'past' || q.kind === 'drill') return q.kind;
+  const id = String(q.id || ''); const src = String(q.source || '');
+  if (/^[TEML]\d{3}$/.test(String(q.no || ''))) return 'past';          // 電験の通し番号 T001・E123 など
+  if (/[□☐]/.test(src) || /^オリジナル/.test(src) || /^gal-/.test(id)) return 'drill'; // 教材の □番号・オリジナル問題
+  if (/^過去問/.test(String(q.unit || ''))) return 'past';               // 電力の過去問パックの単元「過去問 水力発電」
+  if (/^(h\d{1,2}|r\d{1,2}[fs]?)-\d+$/.test(id)) return 'past';         // 理論の過去問 h25-05・r4f-05（番号なしで取り込んだ分）
+  if (/^kt-/.test(id) || /^工担/.test(String(q.subject || ''))) return 'past'; // 工担 2デジの過去問
+  return null;
+}
+function allQ(subject = 'all', kind = 'all') {
   return Object.values(store.d.questions)
-    .filter((q) => subject === 'all' || q.subject === subject)
+    .filter((q) => (subject === 'all' || q.subject === subject) && (kind === 'all' || kindOf(q) === kind))
     .sort(compareQ);
 }
 /* 出典表示。教材のチェック欄「□」は表示しない（例: 法規 □159 → 法規 159）
@@ -247,8 +261,8 @@ function normNo(v) {
 const prog = (id) => store.d.progress[id] || null;
 const isWeak = (id) => !!(store.d.progress[id] && store.d.progress[id].weak);
 const isBm = (id) => store.d.bookmarks.includes(id);
-function weakQ(subject = 'all') { return allQ(subject).filter((q) => isWeak(q.id)); }
-function bmQ(subject = 'all') { return allQ(subject).filter((q) => isBm(q.id)); }
+function weakQ(subject = 'all', kind = 'all') { return allQ(subject, kind).filter((q) => isWeak(q.id)); }
+function bmQ(subject = 'all', kind = 'all') { return allQ(subject, kind).filter((q) => isBm(q.id)); }
 function subjectsPresent(list) {
   const set = new Set(list.map((q) => q.subject));
   return [...set].sort((a, b) => subjectRank(a) - subjectRank(b) || a.localeCompare(b, 'ja'));
@@ -385,6 +399,20 @@ function chipsHTML(list, selected) {
   return `<div class="chips" role="group" aria-label="科目で絞り込み">${chips.map(([v, label, n]) =>
     `<button class="chip" data-act="subject" data-v="${esc(v)}" aria-pressed="${v === selected}">${esc(label)}<small>${n}</small></button>`).join('')}</div>`;
 }
+/* 「すべて／過去問／ドリル」の切り替え。科目チップの上に出す。最後に選んだものを覚える（ui.kind） */
+function kindChipsHTML(list, selected) {
+  return `<div class="chips kinds" role="group" aria-label="過去問かドリルかで絞り込み">${['all', 'past', 'drill'].map((v) => {
+    const n = v === 'all' ? list.length : list.filter((q) => kindOf(q) === v).length;
+    return `<button class="chip" data-act="kind" data-v="${v}" aria-pressed="${v === selected}">${KIND_LABEL[v]}<small>${n}</small></button>`;
+  }).join('')}</div>`;
+}
+/* 選んだ種類が一覧に1問も無いときは、表示だけ「すべて」にする（覚えている選択は変えない） */
+function currentKind(list) {
+  const k = store.d.ui.kind;
+  if (k !== 'past' && k !== 'drill') return 'all';
+  return list.some((q) => kindOf(q) === k) ? k : 'all';
+}
+function byKind(list, kind) { return kind === 'all' ? list : list.filter((q) => kindOf(q) === kind); }
 function currentSubject(list) {
   const s = store.d.ui.subject;
   if (s !== 'all' && !list.some((q) => q.subject === s)) return 'all';
@@ -424,18 +452,18 @@ function rowsHTML(list, { grouped = true } = {}) {
 /* ---------------- sessions ---------------- */
 const MODE_TITLE = { list: '問題一覧', weak: '苦手克服', bookmark: 'ブックマーク', random: 'ランダム演習' };
 
-function startSession(mode, ids, pos = 0, subject = 'all') {
+function startSession(mode, ids, pos = 0, subject = 'all', kind = 'all') {
   if (!ids.length) { toast('出題できる問題がありません'); return; }
   store.d.session = {
-    mode, subject, title: MODE_TITLE[mode] || '演習',
+    mode, subject, kind, title: MODE_TITLE[mode] || '演習',
     queue: ids, pos, endless: mode === 'random', cur: null,
     stats: { n: 0, ok: 0 }, startedAt: Date.now(),
   };
   store.save();
   go('#/play');
 }
-function randomQueue(subject, avoidFirst) {
-  const ids = allQ(subject).map((q) => q.id);
+function randomQueue(subject, avoidFirst, kind = 'all') {
+  const ids = allQ(subject, kind).map((q) => q.id);
   let q = shuffle(ids);
   if (q.length > 1 && q[0] === avoidFirst) { [q[0], q[1]] = [q[1], q[0]]; }
   return q;
@@ -507,49 +535,59 @@ function installHTML() {
 }
 
 function viewList() {
-  const all = allQ();
+  const every = allQ();
+  const kd = currentKind(every);
+  const all = byKind(every, kd);
   const sub = currentSubject(all);
-  const list = allQ(sub);
+  const list = allQ(sub, kd);
   app().innerHTML = `${topbar('問題一覧', `${list.length}問`)}
+    ${every.length ? kindChipsHTML(every, kd) : ''}
     ${chipsHTML(all, sub)}
     <p class="lead">タップした問題から、この並び順で出題します。</p>
     ${list.length ? rowsHTML(list) : `<div class="empty">問題がありません</div>`}`;
   bindRows((id) => {
     const ids = list.map((q) => q.id);
-    startSession('list', ids, Math.max(0, ids.indexOf(id)), sub);
+    startSession('list', ids, Math.max(0, ids.indexOf(id)), sub, kd);
   });
 }
 
 function viewCollection(kind) {
   const isWeakView = kind === 'weak';
-  const base = isWeakView ? weakQ() : bmQ();
+  const every = isWeakView ? weakQ() : bmQ();
+  const kd = currentKind(every);
+  const base = byKind(every, kd);
   const sub = currentSubject(base);
-  const list = isWeakView ? weakQ(sub) : bmQ(sub);
+  const list = isWeakView ? weakQ(sub, kd) : bmQ(sub, kd);
   const title = isWeakView ? '苦手克服' : 'ブックマーク';
   const mode = isWeakView ? 'weak' : 'bookmark';
   const emptyMsg = isWeakView
     ? `${I.target}<p>苦手な問題はありません。<br>間違えた問題はここに集まり、${CLEAR_STREAK}回連続で正解すると外れます。</p>`
     : `${I.star}<p>ブックマークした問題はありません。<br>問題画面・解説画面の ☆ から追加できます。</p>`;
   app().innerHTML = `${topbar(title, `${list.length}問`)}
+    ${every.length ? kindChipsHTML(every, kd) : ''}
     ${base.length ? chipsHTML(base, sub) : ''}
     ${list.length ? `
       <button class="btn primary block" data-act="start">${I.resume}${list.length}問を解く</button>
       <div style="height:8px"></div>
       ${rowsHTML(list)}` : `<div class="empty">${emptyMsg}</div>`}`;
   const ids = list.map((q) => q.id);
-  $('[data-act="start"]')?.addEventListener('click', () => startSession(mode, ids, 0, sub));
-  bindRows((id) => startSession(mode, ids, Math.max(0, ids.indexOf(id)), sub));
+  $('[data-act="start"]')?.addEventListener('click', () => startSession(mode, ids, 0, sub, kd));
+  bindRows((id) => startSession(mode, ids, Math.max(0, ids.indexOf(id)), sub, kd));
 }
 
 function viewRandom() {
-  const all = allQ();
+  const every = allQ();
+  const kd = currentKind(every);
+  const all = byKind(every, kd);
   const sub = currentSubject(all);
-  const n = allQ(sub).length;
+  const n = allQ(sub, kd).length;
+  const scope = `${kd === 'all' ? '' : `${KIND_LABEL[kd]}・`}${sub === 'all' ? '全科目' : esc(sub)}`;
   app().innerHTML = `${topbar('ランダム演習')}
     <p class="lead">選んだ範囲からランダムに出題します。全問を一巡すると並びを変えてまた最初から。好きなところでやめられます。</p>
+    ${every.length ? kindChipsHTML(every, kd) : ''}
     ${chipsHTML(all, sub)}
-    <button class="btn primary block" data-act="start" ${n ? '' : 'disabled'}>${I.shuffle}${sub === 'all' ? '全科目' : esc(sub)}（${n}問）で始める</button>`;
-  $('[data-act="start"]').addEventListener('click', () => startSession('random', randomQueue(sub), 0, sub));
+    <button class="btn primary block" data-act="start" ${n ? '' : 'disabled'}>${I.shuffle}${scope}（${n}問）で始める</button>`;
+  $('[data-act="start"]').addEventListener('click', () => startSession('random', randomQueue(sub, undefined, kd), 0, sub, kd));
 }
 
 function bindRows(onOpen) {
@@ -997,7 +1035,7 @@ function nextQuestion() {
   if (s.pos >= s.queue.length) {
     if (s.endless) {
       const last = s.queue[s.queue.length - 1];
-      s.queue = randomQueue(s.subject, last);
+      s.queue = randomQueue(s.subject, last, s.kind || 'all');
       s.pos = 0;
       if (!s.queue.length) { finishSession(); return; }
     } else { finishSession(); return; }
@@ -1010,7 +1048,7 @@ function nextQuestion() {
 function finishSession() {
   const s = store.d.session;
   if (s) {
-    store.d.lastSession = { mode: s.mode, subject: s.subject, title: s.title, queue: s.queue, stats: s.stats };
+    store.d.lastSession = { mode: s.mode, subject: s.subject, kind: s.kind || 'all', title: s.title, queue: s.queue, stats: s.stats };
     store.d.session = null;
     store.save();
   }
@@ -1034,7 +1072,7 @@ function viewDone() {
     </div>`;
   $('[data-act="again"]').addEventListener('click', () => {
     const ids = l.queue.filter((id) => store.d.questions[id]);
-    startSession(l.mode, l.mode === 'random' ? shuffle(ids) : ids, 0, l.subject);
+    startSession(l.mode, l.mode === 'random' ? shuffle(ids) : ids, 0, l.subject, l.kind || 'all');
   });
 }
 
@@ -1472,6 +1510,7 @@ function applyQuestions(list) {
     const clean = {
       id: q.id, subject: String(q.subject), unit: q.unit ? String(q.unit) : '', source: q.source ? String(q.source) : '',
       no: normNo(q.no),
+      kind: q.kind === 'past' || q.kind === 'drill' ? q.kind : undefined,
       order: Number.isFinite(q.order) ? q.order : undefined, text: String(q.text),
       blanks: q.blanks.map((b) => ({
         label: b.label != null ? String(b.label) : undefined,
@@ -1485,6 +1524,7 @@ function applyQuestions(list) {
       explanationFigures: normFigures(q.explanationFigures),
     };
     if (!clean.no) delete clean.no;
+    if (!clean.kind) delete clean.kind;
     if (!clean.figures.length) delete clean.figures;
     if (!clean.explanationFigures.length) delete clean.explanationFigures;
     if (store.d.questions[q.id]) updated++;
@@ -1688,6 +1728,9 @@ document.addEventListener('click', (e) => {
     if (store.d.ui.mode === el.dataset.v) return;
     store.d.ui.mode = el.dataset.v; store.save();
     viewPlay(); window.scrollTo(0, 0);
+  } else if (act === 'kind') {
+    store.d.ui.kind = el.dataset.v; store.save();
+    const y = window.scrollY; render(); window.scrollTo(0, Math.min(y, 0));
   } else if (act === 'subject') {
     store.d.ui.subject = el.dataset.v; store.save();
     const y = window.scrollY; render(); window.scrollTo(0, Math.min(y, 0));
