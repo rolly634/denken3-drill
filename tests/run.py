@@ -508,6 +508,14 @@ def list_search(P):
     # 空にすると元の一覧（チップあり）
     P.open("#/list"); search("")
     assert P.pg.locator('#listbody .chips.kinds').count() == 1 and len(rows()) == 4
+    # 長い一覧をスクロールしても、検索欄は画面の上に残る
+    many = [q(10 + i) for i in range(40)]
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "検索テスト2", "questions": many}, ensure_ascii=False))
+    P.open("#/list"); P.pg.wait_for_timeout(200)
+    P.js("()=>window.scrollTo(0, 2000)"); P.pg.wait_for_timeout(200)
+    top = P.js("()=>[window.scrollY, document.querySelector('[data-act=qsearch]').getBoundingClientRect().top, getComputedStyle(document.querySelector('.listhead')).backgroundColor]")
+    assert top[0] > 1000 and 0 <= top[1] < 120, top
+    assert not top[2].startswith("rgba(") and top[2] != "transparent", top
 
 
 @test
