@@ -477,6 +477,39 @@ def kind_switch(P):
     assert P.js("()=>store.d.ui.kind") == "drill"
 
 
+@test
+def list_search(P):
+    # 作りものの問題。番号つき・教材の □ 番号つき・番号が似ているもの
+    def q(i, **kw):
+        base = {"id": f"s-q{i}", "subject": "理論", "unit": "検索テスト", "source": f"テスト {i}", "order": i,
+                "text": f"検索テスト {i} の答えは{{{{1}}}}。", "blanks": [{"label": "1", "choices": ["あ", "い"], "answer": 0}], "explanation": ""}
+        base.update(kw); return base
+    qs = [q(1, no="T905", source="T905（テスト 問5）"), q(2, source="理論 □9"), q(3, source="理論 □90"), q(4, text="フランシス水車の問題{{1}}")]
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "検索テスト", "questions": qs}, ensure_ascii=False))
+    P.open("#/list")
+    rows = lambda: P.js("()=>[...document.querySelectorAll('#listbody .qrow')].map((e)=>e.dataset.id)")
+    def search(text):
+        P.pg.fill('[data-act="qsearch"]', text); P.pg.wait_for_timeout(300)
+    search("t905"); assert rows() == ["s-q1"], rows()
+    search("T5"); assert rows() == [], rows()          # T5 は T005 として探す
+    search("理論9"); assert rows() == ["s-q2"], rows()   # ぴったり合うものがあればそれだけ
+    search("理論 9"); assert rows() == ["s-q2"], rows()
+    search("ﾌﾗﾝｼｽ"); assert rows() == ["s-q4"], rows()   # 問題文にも当たる（半角カナも）
+    assert "1件" in P.pg.inner_text(".topbar")
+    # 結果は一覧に戻っても残り、切り替えのチップは出ない
+    P.pg.click('.qrow[data-id="s-q4"]'); P.pg.wait_for_timeout(300)
+    assert P.js("()=>location.hash") == "#/play"
+    P.open("#/list")
+    assert P.pg.input_value('[data-act="qsearch"]') == "ﾌﾗﾝｼｽ" and rows() == ["s-q4"]
+    assert P.pg.locator('#listbody .chips').count() == 0
+    # Enter で 1 件ならそのまま開く
+    P.pg.fill('[data-act="qsearch"]', "T905"); P.pg.press('[data-act="qsearch"]', "Enter"); P.pg.wait_for_timeout(300)
+    assert P.js("()=>[location.hash, store.d.session.queue]") == ["#/play", ["s-q1"]]
+    # 空にすると元の一覧（チップあり）
+    P.open("#/list"); search("")
+    assert P.pg.locator('#listbody .chips.kinds').count() == 1 and len(rows()) == 4
+
+
 # ---------------- 画面がひととおり開くか ----------------
 @test
 def all_screens_render(P):

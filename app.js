@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.22.0';
+const APP_VERSION = '1.23.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -534,21 +534,82 @@ function installHTML() {
   return `<div style="margin-top:16px"><button class="btn block" data-act="install">ホーム画面にアプリとして追加</button></div>`;
 }
 
+/* ---------- 問題一覧の検索 ----------
+   番号（T005、T5 でも）・出典（「理論 1」は教材の「理論 □1」に当たる）・id がぴったり合う問題があればそれだけを出す。
+   無ければ番号・出典・id・単元・問題文に含む問題を出す。科目・種類の切り替えとは関係なく全問から探す。
+   探している言葉は画面を離れても覚えておく（問題を解いて一覧に戻っても結果が残る）。保存はしない */
+let listQuery = '';
+const searchKeyCache = new WeakMap();
+function normKey(v) { return String(v || '').normalize('NFKC').toUpperCase().replace(/[\s□☐()（）［］[\]「」・、。,.]/g, ''); }
+function searchKeys(q) {
+  let k = searchKeyCache.get(q);
+  if (!k) {
+    k = { exact: [q.no, q.source, srcLabel(q), q.id].filter(Boolean).map(normKey),
+      any: normKey(`${q.no || ''}|${srcLabel(q)}|${q.id}|${q.unit || ''}|${q.text}`) };
+    searchKeyCache.set(q, k);
+  }
+  return k;
+}
+function searchQ(query) {
+  let k = normKey(query);
+  if (!k) return null;
+  const m = k.match(/^([TEML])(\d{1,3})$/);
+  if (m) k = m[1] + m[2].padStart(3, '0');
+  const all = allQ();
+  const exact = all.filter((q) => searchKeys(q).exact.includes(k));
+  return exact.length ? exact : all.filter((q) => searchKeys(q).any.includes(k));
+}
+
 function viewList() {
+  app().innerHTML = `${topbar('問題一覧', '<span id="listcount"></span>')}
+    <div class="qsearch"><input type="search" data-act="qsearch" enterkeyhint="go" autocomplete="off"
+      placeholder="番号・出典で探す（T005、理論1）" aria-label="番号・出典で探す" value="${esc(listQuery)}"></div>
+    <div id="listbody"></div>`;
+  const box = $('[data-act="qsearch"]');
+  let timer = null;
+  box.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { listQuery = box.value; listBody(); }, 150);
+  });
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { box.value = ''; listQuery = ''; listBody(); return; }
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return; // 日本語入力の確定の Enter では開かない
+    e.preventDefault();
+    clearTimeout(timer); listQuery = box.value;
+    const hits = searchQ(listQuery);
+    if (hits && hits.length === 1) { box.blur(); startSession('list', [hits[0].id], 0); return; }
+    listBody(); box.blur();
+  });
+  listBody();
+}
+function listBody() {
+  const body = $('#listbody');
+  if (!body) return;
+  const hits = searchQ(listQuery);
+  const sub = $('#listcount');
+  if (hits) {
+    if (sub) sub.textContent = `${hits.length}件`;
+    body.innerHTML = hits.length
+      ? `<p class="lead">${hits.length === 1 ? 'この問題を開けます（Enter でもすぐ開く）。' : `${hits.length}件見つかりました。タップした問題から、この並び順で出題します。`}</p>${rowsHTML(hits)}`
+      : '<div class="empty">見つかりません。番号（T005）や出典（理論 1）で探せます。</div>';
+    const ids = hits.map((q) => q.id);
+    bindRows((id) => startSession('list', ids, Math.max(0, ids.indexOf(id))), body);
+    return;
+  }
   const every = allQ();
   const kd = currentKind(every);
   const all = byKind(every, kd);
-  const sub = currentSubject(all);
-  const list = allQ(sub, kd);
-  app().innerHTML = `${topbar('問題一覧', `${list.length}問`)}
-    ${every.length ? kindChipsHTML(every, kd) : ''}
-    ${chipsHTML(all, sub)}
+  const sb = currentSubject(all);
+  const list = allQ(sb, kd);
+  if (sub) sub.textContent = `${list.length}問`;
+  body.innerHTML = `${every.length ? kindChipsHTML(every, kd) : ''}
+    ${chipsHTML(all, sb)}
     <p class="lead">タップした問題から、この並び順で出題します。</p>
     ${list.length ? rowsHTML(list) : `<div class="empty">問題がありません</div>`}`;
   bindRows((id) => {
     const ids = list.map((q) => q.id);
-    startSession('list', ids, Math.max(0, ids.indexOf(id)), sub, kd);
-  });
+    startSession('list', ids, Math.max(0, ids.indexOf(id)), sb, kd);
+  }, body);
 }
 
 function viewCollection(kind) {
@@ -590,9 +651,22 @@ function viewRandom() {
   $('[data-act="start"]').addEventListener('click', () => startSession('random', randomQueue(sub, undefined, kd), 0, sub, kd));
 }
 
-function bindRows(onOpen) {
-  typeset(app());
-  app().querySelectorAll('[data-act="open"]').forEach((el) => el.addEventListener('click', () => onOpen(el.dataset.id)));
+/* 一覧の抜粋の数式は、画面に近づいた行から組む（1000問を超える一覧で全部を一度に組むと数秒かかるため） */
+let rowMathObserver = null;
+function typesetRows(root) {
+  if (rowMathObserver) { rowMathObserver.disconnect(); rowMathObserver = null; }
+  const rows = [...root.querySelectorAll('.qlist > li')].filter((li) => li.textContent.includes('$'));
+  if (!rows.length) return;
+  if (!('IntersectionObserver' in window)) { typeset(root); return; }
+  const ob = new IntersectionObserver((entries) => {
+    entries.forEach((e) => { if (e.isIntersecting) { ob.unobserve(e.target); typeset(e.target); } });
+  }, { rootMargin: '600px 0px' });
+  rows.forEach((li) => ob.observe(li));
+  rowMathObserver = ob;
+}
+function bindRows(onOpen, root = app()) {
+  typesetRows(root);
+  root.querySelectorAll('[data-act="open"]').forEach((el) => el.addEventListener('click', () => onOpen(el.dataset.id)));
 }
 
 /* ---------- play ---------- */
