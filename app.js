@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.23.0';
+const APP_VERSION = '1.23.1';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -321,7 +321,9 @@ function sanitizeSvg(src) {
       if (!root.getAttribute('viewBox') && w && h) root.setAttribute('viewBox', `0 0 ${w} ${h}`);
       root.removeAttribute('width');
       root.removeAttribute('height');
-      root.setAttribute('class', `fig-svg ${root.getAttribute('class') || ''}`.trim());
+      /* 黒線の画像だけの図は、暗い画面でも白い台の上に出す（has-ink）。 */
+      const ink = root.querySelector('image.ink') ? ' has-ink' : '';
+      root.setAttribute('class', `fig-svg${ink} ${root.getAttribute('class') || ''}`.trim());
       root.setAttribute('role', 'img');
       out = new XMLSerializer().serializeToString(root);
     }
@@ -340,11 +342,14 @@ function figuresHTML(list) {
   return normFigures(list).map((f) => {
     const svg = sanitizeSvg(f.svg);
     if (!svg) return '';
-    return `<figure class="figure" data-act="zoom" tabindex="0" aria-label="図（タップで拡大）">${svg}${f.caption ? `<figcaption>${inlineRich(f.caption)}</figcaption>` : ''}</figure>`;
+    const ink = /class="fig-svg has-ink/.test(svg) ? ' has-ink' : '';
+    return `<figure class="figure${ink}" data-act="zoom" tabindex="0" aria-label="図（タップで拡大）">${svg}${f.caption ? `<figcaption>${inlineRich(f.caption)}</figcaption>` : ''}</figure>`;
   }).join('');
 }
 function choiceHTML(s) {
-  return isSvg(s) ? `<span class="choice-fig">${sanitizeSvg(s)}</span>` : inlineRich(s);
+  if (!isSvg(s)) return inlineRich(s);
+  const svg = sanitizeSvg(s);
+  return `<span class="choice-fig${/class="fig-svg has-ink/.test(svg) ? ' has-ink' : ''}">${svg}</span>`;
 }
 function openZoom(fig) {
   const svg = fig.querySelector('svg');
@@ -353,7 +358,7 @@ function openZoom(fig) {
   ov.className = 'zoom-ov';
   ov.setAttribute('role', 'dialog');
   ov.setAttribute('aria-label', '図の拡大表示（タップで閉じる）');
-  ov.innerHTML = `<div class="zoom-inner">${svg.outerHTML}</div><p class="zoom-hint">タップで閉じる ・ 2本指で拡大</p>`;
+  ov.innerHTML = `<div class="zoom-inner${svg.classList.contains('has-ink') ? ' has-ink' : ''}">${svg.outerHTML}</div><p class="zoom-hint">タップで閉じる ・ 2本指で拡大</p>`;
   ov.addEventListener('click', () => ov.remove());
   document.body.appendChild(ov);
 }
