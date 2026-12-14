@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.20.0';
+const APP_VERSION = '1.21.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -230,8 +230,20 @@ function allQ(subject = 'all') {
     .filter((q) => subject === 'all' || q.subject === subject)
     .sort(compareQ);
 }
-/* 出典表示。教材のチェック欄「□」は表示しない（例: 法規 □159 → 法規 159） */
-const srcLabel = (q) => String(q.source || q.id).replace(/\s*[□☐]\s*/g, ' ').replace(/\s+/g, ' ').trim();
+/* 出典表示。教材のチェック欄「□」は表示しない（例: 法規 □159 → 法規 159）
+   問題の通し番号 no（例 E123）があり、出典にまだ書かれていなければ「E123（R7下 問5）」の形で前に付ける */
+const srcLabel = (q) => {
+  const src = String(q.source || '').replace(/\s*[□☐]\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  const no = q.no ? String(q.no) : '';
+  if (no && !src.includes(no)) return src ? `${no}（${src}）` : no;
+  return src || String(q.id);
+};
+/* 通し番号の整形。文字列か数を受け取り、前後の空白を落とす。空や長すぎるものは捨てる */
+function normNo(v) {
+  if (typeof v !== 'string' && !(typeof v === 'number' && Number.isFinite(v))) return '';
+  const s = String(v).trim();
+  return s && s.length <= 32 ? s : '';
+}
 const prog = (id) => store.d.progress[id] || null;
 const isWeak = (id) => !!(store.d.progress[id] && store.d.progress[id].weak);
 const isBm = (id) => store.d.bookmarks.includes(id);
@@ -1459,6 +1471,7 @@ function applyQuestions(list) {
     if (err) { errors.push(err); return; }
     const clean = {
       id: q.id, subject: String(q.subject), unit: q.unit ? String(q.unit) : '', source: q.source ? String(q.source) : '',
+      no: normNo(q.no),
       order: Number.isFinite(q.order) ? q.order : undefined, text: String(q.text),
       blanks: q.blanks.map((b) => ({
         label: b.label != null ? String(b.label) : undefined,
@@ -1471,6 +1484,7 @@ function applyQuestions(list) {
       figures: normFigures(q.figures || q.figure),
       explanationFigures: normFigures(q.explanationFigures),
     };
+    if (!clean.no) delete clean.no;
     if (!clean.figures.length) delete clean.figures;
     if (!clean.explanationFigures.length) delete clean.explanationFigures;
     if (store.d.questions[q.id]) updated++;
@@ -1572,11 +1586,14 @@ function todayHistory(now = Date.now()) {
 }
 // 今日の解答だけの history-v1（scope: 'day'）。問題文・選択肢文・解説は入れない。
 // marks は選んだ選択肢の元の番号（電験は (1)〜(5)、工担は ①〜）。picks と同じく元の並びで、画面のア・イ・ウではない。
+// no は問題の通し番号（例 E123）。パックに番号がある問題だけ付ける。
 function todayPayload(now = Date.now()) {
   const list = todayHistory(now);
   if (!list.length) return null;
   const history = list.map((h) => ({
-    id: h.id, at: h.at, ok: h.ok,
+    id: h.id,
+    ...(store.d.questions[h.id] && store.d.questions[h.id].no ? { no: store.d.questions[h.id].no } : {}),
+    at: h.at, ok: h.ok,
     picks: Array.isArray(h.picks) ? h.picks.slice() : [],
     marks: (Array.isArray(h.picks) ? h.picks : []).map((i) => (Number.isInteger(i) ? origMark(h.subject, i) : null)),
     results: Array.isArray(h.results) ? h.results.slice() : [],
