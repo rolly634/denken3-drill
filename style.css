@@ -141,6 +141,7 @@ a { color: var(--accent); }
 /* ---------- chips ---------- */
 .chips { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 12px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
+.chips.kinds { padding-bottom: 4px; }
 .chip {
   flex: none; min-height: 36px; padding: 0 14px; border-radius: 99px; border: 1px solid var(--line);
   background: var(--surface); color: var(--ink-2); font-size: 14px; font-weight: 600;
