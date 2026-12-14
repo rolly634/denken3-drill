@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.24.2';
+const APP_VERSION = '1.25.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -256,8 +256,12 @@ function kindOf(q) {
   if (/^kt-/.test(id) || /^工担/.test(String(q.subject || ''))) return 'past'; // 工担 2デジの過去問
   return null;
 }
+/* 工担 2デジ：試験を受け終えたので、ふだんは画面に出さない（v1.25.0）。問題と記録は消さず、設定の「工担 2デジを表示する」で戻せる */
+const isKotan = (q) => /^kt-/.test(String(q.id || '')) || /^工担/.test(String(q.subject || ''));
+const isHiddenQ = (q) => !!q && !store.d.ui.showKotan && isKotan(q);
 function allQ(subject = 'all', kind = 'all') {
   return Object.values(store.d.questions)
+    .filter((q) => !isHiddenQ(q))
     .filter((q) => (subject === 'all' || q.subject === subject) && (kind === 'all' || kindOf(q) === kind))
     .sort(compareQ);
 }
@@ -694,9 +698,9 @@ function bindRows(onOpen, root = app()) {
 
 /* ---------- play ---------- */
 function ensureCur(s) {
-  // 削除された問題はとばす
+  // 削除された問題・隠している問題はとばす
   let guard = 0;
-  while (s.pos < s.queue.length && !store.d.questions[s.queue[s.pos]] && guard++ < 10000) s.pos++;
+  while (s.pos < s.queue.length && (!store.d.questions[s.queue[s.pos]] || isHiddenQ(store.d.questions[s.queue[s.pos]])) && guard++ < 10000) s.pos++;
   if (s.pos >= s.queue.length) return null;
   const id = s.queue[s.pos];
   const q = store.d.questions[id];
@@ -1074,6 +1078,13 @@ function bmLineBtn(id) {
   return `<button class="iconbtn star bmline ${on ? 'on' : ''}" data-act="bm" data-id="${esc(id)}" aria-pressed="${on}">${I.star}<span class="lab">${on ? 'ブックマーク済み' : 'ブックマーク'}</span></button>`;
 }
 
+// 問題の指紋：本文・空欄・選択肢・正解から作る短い印（FNV-1a 32bit）。同じ id で中身が変わったら別の値になる
+function questionHash(q) {
+  const src = JSON.stringify([q.text || '', (q.blanks || []).map((b) => [b.label || '', b.prompt || '', b.choices || [], b.answer])]);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < src.length; i++) { h ^= src.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, '0');
+}
 function grade(q) {
   const s = store.d.session;
   const c = s.cur;
@@ -1098,7 +1109,8 @@ function grade(q) {
   store.d.progress[q.id] = p;
   // 回答履歴：順序と選んだ選択肢まで残す（前は正解→今は誤答、の抽出用）
   if (!Array.isArray(store.d.history)) store.d.history = [];
-  store.d.history.push({ id: q.id, at: p.at, ok, picks: c.picks.slice(), results: c.results.slice(), mode: s.mode, subject: q.subject, device: deviceId() });
+  // no（過去問の番号）と qh（問題の指紋）も残す。パックが入れ替わっても、どの問題を解いた記録か後で確かめられるように
+  store.d.history.push({ id: q.id, ...(q.no ? { no: q.no } : {}), qh: questionHash(q), at: p.at, ok, picks: c.picks.slice(), results: c.results.slice(), mode: s.mode, subject: q.subject, device: deviceId() });
   s.stats.n += 1;
   if (ok) s.stats.ok += 1;
   c.graded = true;
@@ -1168,7 +1180,7 @@ function viewDone() {
       </div>
     </div>`;
   $('[data-act="again"]').addEventListener('click', () => {
-    const ids = l.queue.filter((id) => store.d.questions[id]);
+    const ids = l.queue.filter((id) => store.d.questions[id] && !isHiddenQ(store.d.questions[id]));
     startSession(l.mode, l.mode === 'random' ? shuffle(ids) : ids, 0, l.subject, l.kind || 'all');
   });
 }
@@ -1425,6 +1437,7 @@ function importReport(parts) {
 /* ---------- settings ---------- */
 function viewSettings() {
   const qs = allQ();
+  const kotanN = Object.values(store.d.questions).filter(isKotan).length;
   const bySub = subjectsPresent(qs).map((s) => `<dt>${esc(s)}</dt><dd>${qs.filter((q) => q.subject === s).length}問</dd>`).join('');
   app().innerHTML = `${topbar('設定・問題の取り込み')}
     <section class="section">
@@ -1442,6 +1455,8 @@ function viewSettings() {
     <section class="section">
       <h2>収録状況</h2>
       ${qs.length ? `<dl class="kv">${bySub}<dt>合計</dt><dd>${qs.length}問</dd></dl>` : '<p>まだ問題がありません。</p>'}
+      ${kotanN ? `<label class="check"><input type="checkbox" data-act="show-kotan"${store.d.ui.showKotan ? ' checked' : ''}> 工担 2デジ（${kotanN}問）を表示する</label>
+      <p class="hint">外しているあいだは、一覧・検索・ランダム・苦手克服・ホームの数に出ません。問題と学習記録は消えていません。</p>` : ''}
     </section>
 
     <section class="section">
@@ -1517,6 +1532,11 @@ function viewSettings() {
     if (f) importText(await f.text());
   });
   $('[data-act="import-paste"]').addEventListener('click', () => importText($('[data-act="import-text"]').value));
+  $('[data-act="show-kotan"]')?.addEventListener('change', (e) => {
+    store.d.ui.showKotan = e.target.checked; store.save();
+    toast(e.target.checked ? '工担 2デジを表示します' : '工担 2デジを隠しました（問題と記録は残っています）');
+    viewSettings();
+  });
   $('[data-act="export"]').addEventListener('click', () => exportBackup(false));
   $('[data-act="share"]')?.addEventListener('click', () => exportBackup(true));
   $('[data-act="export-today"]').addEventListener('click', () => exportToday(false));
@@ -1742,7 +1762,9 @@ function answersOnly(list) {
   const device = deviceId();
   return list.map((h) => ({
     id: h.id,
-    ...(store.d.questions[h.id] && store.d.questions[h.id].no ? { no: store.d.questions[h.id].no } : {}),
+    // 解いたときに残した番号を優先。古い記録には無いので、今入っている問題の番号で補う
+    ...(h.no ? { no: h.no } : store.d.questions[h.id] && store.d.questions[h.id].no ? { no: store.d.questions[h.id].no } : {}),
+    ...(h.qh ? { qh: h.qh } : {}),
     at: h.at, ok: h.ok,
     picks: Array.isArray(h.picks) ? h.picks.slice() : [],
     marks: (Array.isArray(h.picks) ? h.picks : []).map((i) => (Number.isInteger(i) ? origMark(h.subject, i) : null)),
@@ -1771,7 +1793,8 @@ function applyImported(remote) {
     if (!h || typeof h.id !== 'string' || !Number.isFinite(h.at) || h.at <= cleared || have.has(key(h))) return;
     have.add(key(h));
     add.push({
-      id: h.id, at: h.at, ok: !!h.ok,
+      id: h.id, ...(typeof h.no === 'string' && h.no ? { no: h.no } : {}), ...(typeof h.qh === 'string' && h.qh ? { qh: h.qh } : {}),
+      at: h.at, ok: !!h.ok,
       picks: Array.isArray(h.picks) ? h.picks.slice() : [],
       results: Array.isArray(h.results) ? h.results.slice() : [],
       mode: h.mode, subject: h.subject, device: h.device || '',

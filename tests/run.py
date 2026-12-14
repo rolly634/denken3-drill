@@ -786,6 +786,60 @@ def pack_keeps_number(P):
     by = {e["id"]: e for e in h["history"]}
     assert by["n-q2"].get("no") == "E902" and by["n-q2"]["marks"] == ["(2)"], by["n-q2"]
     assert "no" not in by["t-q1"], by["t-q1"]
+    # 回答記録そのものに番号と指紋が残る（v1.24.3）
+    import re
+    rec = P.js("()=>store.d.history.find((h)=>h.id==='n-q2')")
+    assert rec.get("no") == "E902" and re.fullmatch(r"[0-9a-f]{8}", rec.get("qh", "")), rec
+    assert "no" not in P.js("()=>store.d.history.find((h)=>h.id==='t-q1')")
+    # 同じ id の問題が後で差し替わっても、記録の番号は解いたときのまま。指紋は変わるので見分けられる
+    qs2 = [dict(qs[1], no="E999", text="差し替えた問題{{1}}。")]
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "差し替え", "questions": qs2}, ensure_ascii=False))
+    by = {e["id"]: e for e in P.js("()=>todayPayload()")["history"]}
+    assert by["n-q2"]["no"] == "E902" and by["n-q2"]["qh"] == rec["qh"], by["n-q2"]
+    assert P.js("()=>questionHash(store.d.questions['n-q2'])") != rec["qh"]
+    # 古い記録（番号・指紋なし）は今までどおり、今の問題の番号で補う
+    P.js("()=>{ store.d.history.push({id:'n-q1', at: Date.now()-1, ok:true, picks:[0], results:[true], mode:'output', subject:'電力'}); }")
+    old = [e for e in P.js("()=>answersOnly(store.d.history)") if e["id"] == "n-q1"][0]
+    assert old["no"] == "E901" and "qh" not in old, old
+    # 別の端末から取り込んだ記録も番号と指紋を持ったまま
+    P.js("()=>applyImported([{id:'n-q3', no:'E903', qh:'0badf00d', at: Date.now()-5, ok:false, picks:[1], results:[false], mode:'output', subject:'電力', device:'dX'}])")
+    imp = P.js("()=>store.d.history.find((h)=>h.id==='n-q3')")
+    assert imp["no"] == "E903" and imp["qh"] == "0badf00d", imp
+
+
+@test
+def kotan_hidden(P):
+    # 作りものの工担問題と電験問題。工担はふだん隠れ、設定で戻せる。問題と記録は消えない
+    qs = [
+        {"id": "kt-x1", "subject": "工担基礎", "unit": "テスト", "source": "工担テスト 1", "order": 1,
+         "text": "工担テスト{{1}}。", "blanks": [{"label": "1", "choices": ["あ", "い"], "answer": 0}], "explanation": ""},
+        {"id": "kt-x2", "subject": "工担法規", "unit": "テスト", "source": "工担テスト 2", "order": 2,
+         "text": "工担テスト2{{1}}。", "blanks": [{"label": "1", "choices": ["あ", "い"], "answer": 1}], "explanation": ""},
+    ]
+    P.paste(F.pack_file())
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "工担テスト", "questions": qs}, ensure_ascii=False))
+    assert P.js("()=>Object.keys(store.d.questions).filter((id)=>id.startsWith('kt-')).length") == 2
+    P.js("()=>{ store.d.history.push({id:'kt-x1', at: Date.now()-9, ok:false, picks:[1], results:[false], mode:'output', subject:'工担基礎'}); store.d.progress['kt-x1']={n:1,ok:0,streak:0,weak:true,last:'ng',at:Date.now()-9}; store.save(); }")
+    assert P.js("()=>allQ().some((q)=>q.id.startsWith('kt-'))") is False
+    assert P.js("()=>weakQ().length") == 0
+    assert P.js("()=>(searchQ('工担テスト')||[]).length") == 0
+    P.open("#/list"); P.pg.wait_for_timeout(300)
+    assert P.pg.locator('.qrow[data-id^="kt-"]').count() == 0
+    # 途中のセッションに入っていてもとばす
+    P.js("()=>{ startSession('output', ['kt-x1','t-q1']); }"); P.pg.wait_for_timeout(300)
+    assert P.js("()=>store.d.session.cur.id") == "t-q1"
+    # 設定：数と表示のスイッチ。記録は残っている
+    P.open("#/settings"); P.js("()=>viewSettings()")
+    assert "工担 2デジ（2問）を表示する" in P.pg.inner_text("#app")
+    assert P.js("()=>store.d.history.some((h)=>h.id==='kt-x1')") is True
+    P.pg.check('[data-act="show-kotan"]'); P.pg.wait_for_timeout(200)
+    assert P.js("()=>allQ().filter((q)=>q.id.startsWith('kt-')).length") == 2
+    assert P.js("()=>weakQ().map((q)=>q.id)") == ["kt-x1"]
+    P.reload()
+    assert P.js("()=>store.d.ui.showKotan") is True
+    P.open("#/settings"); P.js("()=>viewSettings()")
+    P.pg.uncheck('[data-act="show-kotan"]'); P.pg.wait_for_timeout(200)
+    assert P.js("()=>allQ().some((q)=>q.id.startsWith('kt-'))") is False
 
 
 @test
