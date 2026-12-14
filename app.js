@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.23.3';
+const APP_VERSION = '1.23.4';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -1442,6 +1442,8 @@ function viewSettings() {
         ${typeof driveSaveToday === 'function' ? `<button class="btn" data-act="drive-today">${I.upload}Drive に保存</button>` : ''}
       </div>
       <p class="fine">Drive に保存すると、Drive の「denken3-drill」フォルダに「denken3-today-日付.json」として置きます（同じ日は上書き）。そのフォルダに入れられないときは「denken3-drill-保存」フォルダに置きます。</p>
+      <p class="fine">あわせて、直近7日の解答を「denken3-回答_最新.json」1つに上書きします。このファイルだけ「リンクを知っている人は見られる」にするので、リンクを一度渡せば、かおりや Claude がいつでも最新を読めます（中身は問題番号・選んだ符号・正誤・時刻だけ）。</p>
+      ${shareLinkHTML()}
     </section>
 
     ${typeof driveSettingsHTML === 'function' ? driveSettingsHTML() : ''}
@@ -1501,6 +1503,11 @@ function viewSettings() {
   $('[data-act="export"]').addEventListener('click', () => exportBackup(false));
   $('[data-act="share"]')?.addEventListener('click', () => exportBackup(true));
   $('[data-act="export-today"]').addEventListener('click', () => exportToday(false));
+  $('[data-act="copy-share"]')?.addEventListener('click', async () => {
+    const inp = $('[data-act="share-url"]');
+    try { await navigator.clipboard.writeText(inp.value); toast('共有リンクをコピーしました'); }
+    catch (e) { inp.select(); toast('リンクを選びました。長押しでコピーしてね'); }
+  });
   $('[data-act="share-today"]')?.addEventListener('click', () => exportToday(true));
   $('[data-act="drive-today"]')?.addEventListener('click', () => {
     if (typeof driveRun === 'function') driveRun('今日の解答を Drive に保存しています…', driveSaveToday);
@@ -1707,18 +1714,40 @@ function todayHistory(now = Date.now()) {
 // 今日の解答だけの history-v1（scope: 'day'）。問題文・選択肢文・解説は入れない。
 // marks は選んだ選択肢の元の番号（電験は (1)〜(5)、工担は ①〜）。picks と同じく元の並びで、画面のア・イ・ウではない。
 // no は問題の通し番号（例 E123）。パックに番号がある問題だけ付ける。
-function todayPayload(now = Date.now()) {
-  const list = todayHistory(now);
-  if (!list.length) return null;
-  const history = list.map((h) => ({
+// この端末の印（スマホとタブレットの解答を 1 つのファイルにまとめるとき、どちらの端末か分かるように）
+function deviceId() {
+  let d = store.d.ui.deviceId;
+  if (!d) {
+    d = `d${Math.random().toString(16).slice(2, 8)}`;
+    store.d.ui.deviceId = d; store.save();
+  }
+  return d;
+}
+function answersOnly(list) {
+  const device = deviceId();
+  return list.map((h) => ({
     id: h.id,
     ...(store.d.questions[h.id] && store.d.questions[h.id].no ? { no: store.d.questions[h.id].no } : {}),
     at: h.at, ok: h.ok,
     picks: Array.isArray(h.picks) ? h.picks.slice() : [],
     marks: (Array.isArray(h.picks) ? h.picks : []).map((i) => (Number.isInteger(i) ? origMark(h.subject, i) : null)),
     results: Array.isArray(h.results) ? h.results.slice() : [],
-    mode: h.mode, subject: h.subject,
+    mode: h.mode, subject: h.subject, device,
   }));
+}
+// Drive の同じファイルに別の端末が書いた解答と、この端末の解答を合わせる。
+// 同じ問題・同じ時刻（id と at）は 1 つにして、この端末の分を優先する。keep で残す範囲（日・7日）を決める。
+function mergeAnswers(remote, local, keep) {
+  const key = (h) => `${h.id}|${h.at}`;
+  const m = new Map();
+  (Array.isArray(remote) ? remote : []).forEach((h) => { if (h && h.id && Number.isFinite(h.at) && keep(h)) m.set(key(h), h); });
+  local.forEach((h) => m.set(key(h), h));
+  return [...m.values()].sort((a, b) => a.at - b.at);
+}
+function todayPayload(now = Date.now()) {
+  const list = todayHistory(now);
+  if (!list.length) return null;
+  const history = answersOnly(list);
   return {
     format: 'denken3-drill/history-v1',
     scope: 'day',
@@ -1728,6 +1757,34 @@ function todayPayload(now = Date.now()) {
     count: history.length,
     history,
   };
+}
+function weekStart(now = Date.now()) { const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 6); return d.getTime(); }
+// 直近 7 日（今日を含む）の解答だけの history-v1（scope: 'week'）。中身は今日の分と同じく、番号・符号・正誤・時刻だけ。
+// 「リンクを知っている人は見られる」共有ファイル（denken3-回答_最新.json）に毎回上書きする。
+function weekPayload(now = Date.now()) {
+  const from = weekStart(now);
+  const list = (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at && h.at >= from && h.at <= now);
+  if (!list.length) return null;
+  const history = answersOnly(list);
+  return {
+    format: 'denken3-drill/history-v1',
+    scope: 'week',
+    from: localDay(from),
+    to: localDay(now),
+    app: APP_VERSION,
+    exportedAt: new Date(now).toISOString(),
+    count: history.length,
+    history,
+  };
+}
+const shareLinkURL = (id) => `https://drive.google.com/file/d/${encodeURIComponent(id)}/view?usp=sharing`;
+function shareLinkHTML() {
+  const id = store.d.ui.shareFileId;
+  if (!id || !store.d.ui.shareReady) return '';
+  const url = shareLinkURL(id);
+  return `<div class="sharelink"><p class="fine">直近7日の共有リンク（このリンクはずっと同じ）</p>
+    <input type="text" readonly value="${esc(url)}" data-act="share-url" aria-label="共有リンク">
+    <button class="btn block" data-act="copy-share">${I.upload}共有リンクをコピー</button></div>`;
 }
 function todayFileName(now = Date.now()) { return `denken3-today-${localDay(now).replace(/-/g, '')}.json`; }
 

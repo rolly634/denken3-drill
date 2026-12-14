@@ -367,7 +367,10 @@ def today_export_and_drive(P):
             return route.fulfill(body='{"files":[{"id":"F1","name":"denken3-drill"}]}', content_type="application/json")
         return route.fulfill(body='{"files":[]}', content_type="application/json")
 
+    perms = []
     P.ctx.route("https://www.googleapis.com/**", api)
+    # 後から足したルートが先に効く
+    P.ctx.route("https://www.googleapis.com/drive/v3/files/*/permissions*", lambda r: (perms.append((r.request.url, r.request.post_data or "")), r.fulfill(body='{"id":"anyoneWithLink"}', content_type="application/json")))
     P.paste(F.pack_file())
     P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
     P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
@@ -395,6 +398,24 @@ def today_export_and_drive(P):
     body = posts[0][1]
     assert f"denken3-today-{today.replace('-', '')}.json" in body and '"scope":"day"' in body and "F1" in body
     assert "抵抗" not in body
+    assert not P.pg.query_selector(".drive-err")
+    # 直近7日の共有ファイル：作って、そのファイルだけリンク共有にする。2日前の回答は入り、問題文は入らない
+    share = [p for p in posts if "denken3-回答_最新.json" in p[1]]
+    assert len(share) == 1 and share[0][0] == "POST", posts
+    sb = share[0][1]
+    assert '"scope":"week"' in sb and '"count":2' in sb and "抵抗" not in sb and "オームの法則" not in sb, sb
+    assert len(perms) == 1 and "/files/T1/permissions" in perms[0][0], perms
+    pj = json.loads(perms[0][1])
+    assert pj == {"type": "anyone", "role": "reader", "allowFileDiscovery": False}, pj
+    P.pg.wait_for_timeout(300)
+    assert P.js("()=>[store.d.ui.shareFileId, store.d.ui.shareReady]") == ["T1", True]
+    assert P.pg.input_value('[data-act="share-url"]') == "https://drive.google.com/file/d/T1/view?usp=sharing"
+    # 2回目：同じファイルを上書き（新しく作らない・共有設定もやり直さない）
+    posts.clear()
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(800)
+    assert [p for p in posts if p[0] == "PATCH"] and not [p for p in posts if p[0] == "POST" and "denken3-回答_最新.json" in p[1]], posts
+    assert len(perms) == 1
     assert not P.pg.query_selector(".drive-err")
 
 
@@ -433,9 +454,10 @@ def drive_fallback_folder(P):
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
     P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
     ups = [c for c in calls if c[0] == "POST" and "upload/drive" in c[1]]
-    assert len(ups) == 2 and '"F1"' in ups[0][2] and '"S1"' in ups[1][2] and "denken3-today-" in ups[1][2], [c[:2] for c in calls]
+    assert len(ups) >= 2 and '"F1"' in ups[0][2] and '"S1"' in ups[1][2] and "denken3-today-" in ups[1][2], [c[:2] for c in calls]
     assert "denken3-drill-保存" in P.toast(), P.toast()
     assert not P.pg.query_selector(".drive-err")
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
     # 2回目は最初から予備の置き場へ（F1 には行かない）
     calls.clear()
     P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
@@ -446,6 +468,61 @@ def drive_fallback_folder(P):
     P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
     assert "できませんでした" in P.toast() and "500" in P.toast(), P.toast()
     assert P.pg.query_selector(".drive-err")
+
+
+@test
+def drive_merge_devices(P):
+    # スマホとタブレット：Drive のファイルを先に読み、別の端末の解答と合わせてから書く
+    import time
+    now = int(time.time() * 1000)
+    week_remote = {"format": "denken3-drill/history-v1", "scope": "week", "history": [
+        {"id": "x-q9", "at": now - 3 * 86400000, "ok": True, "marks": ["(1)"], "device": "dOTHER"},
+        {"id": "x-q7", "at": now - 10 * 86400000, "ok": True, "marks": ["(1)"], "device": "dOTHER"}]}
+    day_remote = {"format": "denken3-drill/history-v1", "scope": "day", "history": [
+        {"id": "x-q8", "at": now - 60000, "ok": False, "marks": ["(2)"], "device": "dOTHER"},
+        {"id": "x-q6", "at": now - 2 * 86400000, "ok": True, "marks": ["(3)"], "device": "dOTHER"}]}
+    patches = {}
+    perms = []
+
+    def api(route):
+        req = route.request
+        u = urllib.parse.unquote(req.url)
+        if "/permissions" in u:
+            perms.append(u)
+            return route.fulfill(body='{"id":"anyoneWithLink"}', content_type="application/json")
+        if req.method == "PATCH":
+            fid = u.split("/files/")[1].split("?")[0]
+            patches[fid] = req.post_data or ""
+            return route.fulfill(body=json.dumps({"id": fid}), content_type="application/json")
+        if req.method == "POST":
+            return route.fulfill(status=500, body='{"error":{"message":"should not create"}}', content_type="application/json")
+        if "/files/W1?alt=media" in u:
+            return route.fulfill(body=json.dumps(week_remote), content_type="application/json")
+        if "/files/D1?alt=media" in u:
+            return route.fulfill(body=json.dumps(day_remote), content_type="application/json")
+        if "name='denken3-drill'" in u:
+            return route.fulfill(body='{"files":[{"id":"F1","name":"denken3-drill"}]}', content_type="application/json")
+        if "name='denken3-回答_最新.json'" in u:
+            return route.fulfill(body='{"files":[{"id":"W1"}]}', content_type="application/json")
+        if "name='denken3-today-" in u:
+            return route.fulfill(body='{"files":[{"id":"D1"}]}', content_type="application/json")
+        return route.fulfill(body='{"files":[]}', content_type="application/json")
+
+    P.ctx.route("https://www.googleapis.com/**", api)
+    P.paste(F.pack_file())
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
+    P.open("#/settings")
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(1000)
+    assert not P.pg.query_selector(".drive-err"), P.pg.inner_text("#drive")
+    me = P.js("()=>store.d.ui.deviceId")
+    day = json.loads(patches["D1"])
+    assert sorted(h["id"] for h in day["history"]) == ["t-q1", "x-q8"] and day["count"] == 2, day
+    assert sorted(day["devices"]) == sorted(["dOTHER", me])
+    week = json.loads(patches["W1"])
+    assert sorted(h["id"] for h in week["history"]) == ["t-q1", "x-q9"] and week["count"] == 2, week
+    assert P.js("()=>store.d.ui.shareFileId") == "W1" and len(perms) == 1
 
 
 @test
