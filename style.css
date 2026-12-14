@@ -583,3 +583,6 @@ details summary { cursor: pointer; font-size: 14px; color: var(--accent); margin
 .judge .jf b { display: inline-block; margin-right: 6px; color: var(--ok); font-size: .85em; }
 .pickerkey { margin: 8px 0; }
 .pickerkey input { width: 100%; min-height: 40px; margin: 8px 0; box-sizing: border-box; font-size: 16px; }
+.section label.check { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-top: 8px; font-size: 15px; }
+.section label.check input { width: 20px; height: 20px; }
+.section p.hint { font-size: 13px; }
