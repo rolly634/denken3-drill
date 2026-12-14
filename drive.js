@@ -18,10 +18,12 @@ const DRIVE_HISTORY_NAME = 'denken3-history-latest.json';
 // 書き込みの予備の置き場。drive.file の権限では、自分で作ったフォルダ（Drive の画面で作ったもの）の中に
 // アプリがファイルを作れないことがある。そのときはアプリが自分で作るこのフォルダ（マイドライブ直下）に置く。
 const DRIVE_SAVE_FOLDER = 'denken3-drill-保存';
-// 直近7日の解答を入れる共有ファイル。これだけ「リンクを知っている人は見られる」にする（中身は回答だけ）。
+// v1.23.4 で作った直近7日のファイル。リンク共有はやめた（driveStopShare で外す）。
 const DRIVE_SHARE_NAME = 'denken3-回答_最新.json';
+// スマホとタブレットの回答履歴をそろえるためのファイル。共有はしない（自分だけ）。全期間の解答が入る。
+const DRIVE_SYNC_NAME = 'denken3-回答履歴_同期.json';
 
-const drive = { token: '', exp: 0, files: null, busy: '', err: '', folderId: '', saveFolderId: '', mainDenied: false };
+const drive = { token: '', exp: 0, asking: null, files: null, busy: '', err: '', folderId: '', saveFolderId: '', mainDenied: false };
 
 function driveLoadGis() {
   return new Promise((resolve, reject) => {
@@ -38,24 +40,39 @@ function driveLoadGis() {
 }
 
 // ボタンを押した流れの中でログイン画面を出す（先に読み込んでおかないと、ポップアップが止められることがある）
+// ログイン中（ポップアップを出している間）は同じ約束を返す。2 つ目のログイン画面を出さない。
+// ログイン画面から 2 分戻ってこなければ、止まったままにせず理由を知らせる。
+const DRIVE_LOGIN_WAIT = 120000;
+function driveSignedIn() { return !!(drive.token && Date.now() < drive.exp - 60000); }
 function driveToken() {
-  if (drive.token && Date.now() < drive.exp - 60000) return Promise.resolve(drive.token);
+  if (driveSignedIn()) return Promise.resolve(drive.token);
+  if (drive.asking) return drive.asking;
   const ask = () => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(
+      `Google のログイン画面から戻ってきませんでした。${navigator.standalone ? 'ホーム画面から開いたアプリでは、ログイン画面が出ない・閉じないことがあります。' : ''}もう一度押して、出てきた Google の画面でアカウントを選んでください`)), drive.loginWait || DRIVE_LOGIN_WAIT);
     const tc = google.accounts.oauth2.initTokenClient({
       client_id: DRIVE_CLIENT_ID,
       scope: DRIVE_SCOPE,
       callback: (r) => {
-        if (r.error) { reject(new Error(r.error_description || r.error)); return; }
+        clearTimeout(timer);
+        if (r.error) { reject(new Error(`Google にログインできませんでした（${r.error_description || r.error}）`)); return; }
         drive.token = r.access_token;
         drive.exp = Date.now() + (Number(r.expires_in) || 3600) * 1000;
         resolve(drive.token);
       },
-      error_callback: (e) => reject(new Error(e && e.type === 'popup_closed' ? 'ログインを閉じました' : 'ログインできませんでした（ポップアップを許可してね）')),
+      error_callback: (e) => {
+        clearTimeout(timer);
+        reject(new Error(e && e.type === 'popup_closed' ? 'Google のログイン画面を閉じました。もう一度押してアカウントを選んでください'
+          : 'Google のログイン画面を開けませんでした（ポップアップを止める設定を外して、もう一度押してください）'));
+      },
     });
     tc.requestAccessToken();
   });
-  if (window.google && google.accounts && google.accounts.oauth2) return ask();
-  return driveLoadGis().then(ask);
+  const p = (window.google && google.accounts && google.accounts.oauth2) ? ask() : driveLoadGis().then(ask);
+  drive.asking = p;
+  const done = () => { if (drive.asking === p) drive.asking = null; };
+  p.then(done, done);
+  return p;
 }
 
 async function driveFetch(path, opt = {}) {
@@ -115,7 +132,7 @@ async function driveList() {
 }
 
 /* ---------- 画面 ---------- */
-function driveKind(name) { return /history|today/i.test(name) ? '回答履歴' : /backup/i.test(name) ? 'バックアップ' : /pack|パック/i.test(name) ? 'まとめパック' : '問題ファイル'; }
+function driveKind(name) { return /history|today|回答/i.test(name) ? '回答履歴' : /backup/i.test(name) ? 'バックアップ' : /pack|パック/i.test(name) ? 'まとめパック' : '問題ファイル'; }
 function driveDate(iso) { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
 
 function driveBoxHTML() {
@@ -157,9 +174,13 @@ function driveRefresh() {
 }
 
 async function driveRun(label, fn) {
+  // ログインがまだなら、押した直後（ほかの処理を待つ前）にログイン画面を出す。
+  // 先に端末への保存などを待つと、iPad の Safari ではログイン画面が止められることがある。
+  let login = null;
+  if (!driveSignedIn()) { login = driveToken(); login.catch(() => {}); }
   drive.busy = label; drive.err = ''; driveRefresh();
-  toast(label); // ボタンが Drive の欄から離れていても、動いていることが分かるように
-  try { await fn(); } catch (e) {
+  toast(login ? `Google のログイン画面でアカウントを選んでください。そのあと${label.replace(/…$/, '')}` : label);
+  try { if (login) await login; await fn(); } catch (e) {
     drive.err = e.message || String(e);
     toast(`保存・読み込みできませんでした：${drive.err}`, 8000); // 失敗はボタンの近くでも見えるように
   }
@@ -174,6 +195,7 @@ function driveBindSettings() {
   sec.querySelector('[data-drive="list"]').addEventListener('click', () => driveRun('Drive を見ています…', async () => { drive.files = await driveList(); }));
   sec.querySelector('[data-drive="backup"]').addEventListener('click', () => driveRun('Drive にバックアップしています…', driveBackup));
   sec.querySelector('[data-drive="history"]').addEventListener('click', () => driveRun('回答履歴を Drive に保存しています…', driveSaveHistory));
+
   sec.querySelectorAll('[data-drive="get"]').forEach((b) => b.addEventListener('click', () => {
     const { id, name } = b.dataset;
     let text = '';
@@ -188,13 +210,17 @@ function driveBindSettings() {
   }));
 }
 
+function driveStamp(d) {
+  return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+}
+function driveBackupBody(d) {
+  return JSON.stringify({ format: 'denken3-drill/backup-v1', app: APP_VERSION, exportedAt: d.toISOString(), data: store.d });
+}
 async function driveBackup() {
   await store.flush();
   const d = new Date();
-  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
-  const name = `denken3-backup-${stamp}.json`;
-  const body = JSON.stringify({ format: 'denken3-drill/backup-v1', app: APP_VERSION, exportedAt: d.toISOString(), data: store.d });
-  const { where } = await driveWrite(name, body, false);
+  const name = `denken3-backup-${driveStamp(d)}.json`;
+  const { where } = await driveWrite(name, driveBackupBody(d), false);
   store.d.ui.lastBackup = Date.now(); store.save();
   toast(`Drive の「${where}」に保存しました：${name}`, 5000);
   if (drive.files) drive.files = await driveList();
@@ -284,39 +310,117 @@ async function driveWrite(name, body, overwrite) {
   return { where: DRIVE_SAVE_FOLDER, id: await driveCreateIn(await driveMakeSaveFolder(), name, body) };
 }
 
-// 直近7日の解答を共有ファイル 1 つに上書きする。ファイルの id はずっと同じにして、リンクが変わらないようにする。
-// 初めて作ったときだけ「リンクを知っている人は見られる（検索には出ない）」にする。権限は drive.file のまま
-// （アプリが作ったファイルの共有設定は変えられる）。共有するのはこのファイルだけ。
-async function driveSaveShare() {
-  const payload = weekPayload();
-  if (!payload) return null;
+// v1.23.4 で「リンクを知っている人は見られる」にした「denken3-回答_最新.json」の共有を外す。
+// 外からは結局読めなかったので、リンク共有はやめる（ファイルはそのまま残し、もう書かない）。
+// アプリが作ったファイルの共有設定はアプリからしか変えられないので、Drive に保存・同期するたびに、外れるまで試す。
+async function driveStopShare() {
   const ui = store.d.ui;
-  let id = ui.shareFileId || (await driveFindIds(DRIVE_SHARE_NAME))[0] || '';
-  const from = weekStart();
-  if (id) driveMergeInto(payload, await driveReadAnswers(id), (h) => h.at >= from);
-  const body = JSON.stringify(payload);
-  if (id) {
-    try { await drivePatch(id, body); } catch (e) {
-      if (!driveDenied(e)) throw e;
-      id = ''; // 消された・見えなくなった → 作り直す（リンクは変わる）
+  if (ui.shareStopped) return;
+  const ids = [...new Set([ui.shareFileId, ...(await driveFindIds(DRIVE_SHARE_NAME))].filter(Boolean))];
+  for (const id of ids) {
+    try {
+      await driveFetch(`drive/v3/files/${encodeURIComponent(id)}/permissions/anyoneWithLink`, { method: 'DELETE' });
+    } catch (e) {
+      if (!driveDenied(e)) throw e; // もう外れている（404）・アプリのものではない → 次へ
     }
   }
-  if (!id) {
-    id = (await driveWrite(DRIVE_SHARE_NAME, body, true)).id;
-    if (!id) throw new Error('共有ファイルの id を受け取れませんでした');
-  }
-  // 別の端末が先に作ったファイルを見つけたときも、その id を覚える（リンクは同じ）
-  if (id !== ui.shareFileId) { ui.shareFileId = id; ui.shareReady = false; }
-  if (!ui.shareReady) {
-    await driveFetch(`drive/v3/files/${encodeURIComponent(id)}/permissions?fields=id`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'anyone', role: 'reader', allowFileDiscovery: false }),
-    });
-    ui.shareReady = true;
-  }
-  ui.lastShareDrive = Date.now();
+  ui.shareStopped = true; ui.shareReady = false;
   store.save();
-  return payload;
+}
+
+/* ---------- スマホとタブレットの回答履歴をそろえる（同期） ----------
+   Drive の「denken3-回答履歴_同期.json」（共有しない）を読み、
+   1. 別の端末の解答のうち、この端末に無いものを回答履歴に足す（この端末の解答は消さない）
+   2. この端末の解答を足して、同じファイルに書き戻す（ファイルの解答も消さない）
+   どちらも「足すだけ」なので、何度やっても、どちらの端末から先にやっても壊れない。
+   書く直前にファイルの版（version）を見直し、別の端末が間に書いていたら読み直してから書く。
+   それでも 2 台がほぼ同時に書くと、片方の分がファイルから抜けることはある（その端末には残っていて、次にそろえたときに入る）。
+   それぞれの端末で初めてそろえる前に、その端末のデータを丸ごと Drive にバックアップする。 */
+async function driveSyncFiles() {
+  const q = encodeURIComponent(`name='${DRIVE_SYNC_NAME}' and trashed=false`);
+  const r = await (await driveFetch(`drive/v3/files?q=${q}&fields=files(id,name,createdTime,version)&orderBy=createdTime&pageSize=10`)).json();
+  return (r.files || []).filter((f) => f.name === DRIVE_SYNC_NAME)
+    .sort((a, b) => String(a.createdTime || '').localeCompare(String(b.createdTime || '')));
+}
+async function driveSyncRead(id) {
+  const j = await (await driveFetch(`drive/v3/files/${encodeURIComponent(id)}?alt=media`)).json();
+  if (!j || !Array.isArray(j.history)) throw new Error('同期ファイルの中身を読めませんでした（壊さないよう、書き込みはやめました）');
+  return j.history;
+}
+async function driveSyncVersion(id) {
+  const j = await (await driveFetch(`drive/v3/files/${encodeURIComponent(id)}?fields=version`)).json();
+  return String(j.version || '');
+}
+function syncPayload(remote) {
+  const history = mergeAnswers(remote, answersOnly(Array.isArray(store.d.history) ? store.d.history : []), () => true);
+  return {
+    format: 'denken3-drill/sync-v1',
+    app: APP_VERSION,
+    exportedAt: new Date().toISOString(),
+    devices: [...new Set(history.map((h) => h.device).filter(Boolean))],
+    count: history.length,
+    history,
+  };
+}
+async function driveSync() {
+  await store.flush();
+  const ui = store.d.ui;
+  const me = deviceId();
+  try { await driveStopShare(); } catch (e) { if (/ログインが切れました/.test(e.message)) throw e; }
+  // 初めてのときは、先にこの端末のデータを丸ごとバックアップ（Drive の一覧から「取り込む」で戻せる）
+  if (!ui.syncBackup) {
+    const d = new Date();
+    const name = `denken3-backup-同期前-${me}-${driveStamp(d)}.json`;
+    await driveWrite(name, driveBackupBody(d), false);
+    ui.syncBackup = name; store.save();
+  }
+  let imported = 0;
+  let payload = null;
+  let target = '';
+  for (let tryNo = 0; ; tryNo++) {
+    const files = await driveSyncFiles();
+    target = files.length ? files[0].id : '';
+    const before = files.length ? String(files[0].version || '') : '';
+    // 同じ名前のファイルが 2 つ以上できていたら（2 台がほぼ同時に初めて作ったとき）、全部読んで合わせ、いちばん古いものに書く
+    let remote = [];
+    for (const f of files) remote = remote.concat(await driveSyncRead(f.id));
+    imported += applyImported(remote);
+    payload = syncPayload(remote);
+    if (!target) break;
+    if (tryNo >= 2 || (await driveSyncVersion(target)) === before) break; // 間に別の端末が書いていたら読み直す
+  }
+  const body = JSON.stringify(payload);
+  if (target) await drivePatch(target, body);
+  else target = (await driveWrite(DRIVE_SYNC_NAME, body, true)).id;
+  ui.syncFileId = target || ui.syncFileId || '';
+  ui.lastSync = { at: Date.now(), imported, count: payload.count, devices: payload.devices.length };
+  store.save();
+  await store.flush();
+  return { imported, count: payload.count, devices: payload.devices.length };
+}
+// 設定画面を描いたときに 1 回だけ呼ぶ（Drive の欄を描き直しても二重にならないよう、別にしている）
+function driveBindSync() {
+  const b = document.querySelector('[data-drive="sync"]');
+  if (!b) return;
+  b.addEventListener('click', () => {
+    if (drive.busy) return;
+    driveRun('もう 1 台の記録とそろえています…', async () => {
+      const r = await driveSync();
+      toast(`そろえました：取り込み ${r.imported}件（Drive の記録 ${r.count}件、${r.devices}台分）`, 6000);
+      setTimeout(() => { if (document.getElementById('sync')) viewSettings(); }, 0);
+    });
+  });
+}
+function driveSyncHTML() {
+  const ls = store.d.ui.lastSync;
+  const mine = (Array.isArray(store.d.history) ? store.d.history : []).length;
+  return `<section class="section" id="sync">
+      <h2>スマホとタブの記録をそろえる</h2>
+      <p>Google Drive を通して、もう 1 台の端末で解いた記録（正誤・苦手克服・回答履歴）をこの端末に取り込み、この端末の分も渡します。両方の端末で、解き終わったら押してください。「今日の解答を共有」の「Drive に保存」でも一緒にそろえます。</p>
+      <button class="btn primary block" data-drive="sync" ${drive.busy ? 'disabled' : ''}>${I.upload}記録をそろえる</button>
+      <p class="fine">足すだけで消さないので、何度押しても、どちらの端末から先に押しても大丈夫です。2 台でほぼ同時に押すと、片方の分が次に押すまで届かないことがあります。Drive の「${DRIVE_SYNC_NAME}」は共有しません。初めて押すときは、この端末のデータを先に Drive にバックアップします。</p>
+      <p class="fine">この端末の印：${esc(deviceId())} ・ 回答履歴 ${mine}件${ls ? ` ・ 最後にそろえた：${driveDate(new Date(ls.at).toISOString())}（取り込み ${ls.imported}件、${ls.devices}台分）` : ''}</p>
+    </section>`;
 }
 
 // 回答履歴（history-v1）を Drive の決まった名前のファイルに保存する。
@@ -333,17 +437,21 @@ async function driveSaveHistory() {
 // 今日の解答だけ（history-v1、scope: 'day'）を「denken3-today-日付.json」に保存する。同じ日は上書き。
 async function driveSaveToday() {
   await store.flush();
+  let syncNote = '';
+  try {
+    const r = await driveSync();
+    if (r.imported) syncNote = `。もう 1 台の記録を ${r.imported}件取り込みました`;
+  } catch (e) {
+    if (/ログインが切れました/.test(e.message)) throw e;
+    syncNote = `。記録をそろえるのはつまずきました（${e.message}）`;
+  }
   const payload = todayPayload();
   if (!payload) { toast('今日はまだ解いた問題がありません'); return; }
   const name = todayFileName();
   const old = (await driveFindIds(name))[0];
   if (old) driveMergeInto(payload, await driveReadAnswers(old), (h) => localDay(h.at) === payload.date);
   const { where } = await driveWrite(name, JSON.stringify(payload), true);
-  let week = null;
-  try { week = await driveSaveShare(); } catch (e) {
-    throw new Error(`今日の分は「${where}」に保存できたけど、共有リンクのファイルでつまずきました：${e.message}`);
-  }
-  toast(`今日の解答（${payload.count}件）を「${where}」に保存し、共有リンクのファイルも直近7日（${week ? week.count : 0}件）に更新しました`, 6000);
+  toast(`今日の解答（${payload.count}件）を「${where}」に保存しました${syncNote}`, 7000);
   if (drive.files) drive.files = await driveList();
-  setTimeout(() => { if (document.getElementById('today')) viewSettings(); }, 0); // 共有リンクを出す
+  setTimeout(() => { if (document.getElementById('today')) viewSettings(); }, 0);
 }
