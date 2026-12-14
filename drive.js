@@ -25,8 +25,10 @@ const DRIVE_SYNC_NAME = 'denken3-回答履歴_同期.json';
 // かおりや Claude（Drive コネクタ）が読めるファイル。コネクタ側で作ったファイルなので、アプリは Google のファイル選択画面（Picker）で
 // 一度選んでもらって書けるようになる（drive.file の範囲。権限は広げない）。
 // Picker には API キーが要る。キーはこのサイト（とPickerの画面の docs.google.com）からだけ、Picker API だけに使えるよう Google Cloud で絞る。
-// 公開のコードに入るが、ほかのサイトからは使えない。空のあいだは「ファイルを選ぶ」を出さない。
+// キーはコードには入れず、ゆうすけが設定画面に貼る（端末の中と、共有しない同期ファイルにだけ残る）。
+// キーが無いあいだは「ファイルを選ぶ」を出さない。
 const DRIVE_PICKER_KEY = '';
+const drivePickerKey = () => DRIVE_PICKER_KEY || String(store.d.ui.pickerKey || '');
 const DRIVE_APP_ID = '326647858563'; // Google Cloud のプロジェクト番号（クライアント ID の頭の数字。秘密ではない）
 const DRIVE_KAORI_NAME = 'denken3-回答_最新_共有用.json';
 
@@ -357,6 +359,7 @@ async function driveSyncRead(id) {
     store.d.ui.kaoriFileId = j.kaoriFileId;
     store.d.ui.kaoriFileName = typeof j.kaoriFileName === 'string' ? j.kaoriFileName.slice(0, 80) : DRIVE_KAORI_NAME;
   }
+  if (j.pickerKey && typeof j.pickerKey === 'string' && !store.d.ui.pickerKey) store.d.ui.pickerKey = j.pickerKey.slice(0, 100);
   return j.history;
 }
 async function driveSyncVersion(id) {
@@ -370,6 +373,7 @@ function syncPayload(remote) {
     app: APP_VERSION,
     exportedAt: new Date().toISOString(),
     devices: [...new Set(history.map((h) => h.device).filter(Boolean))],
+    ...(store.d.ui.pickerKey ? { pickerKey: store.d.ui.pickerKey } : {}),
     ...(store.d.ui.kaoriFileId ? { kaoriFileId: store.d.ui.kaoriFileId, kaoriFileName: store.d.ui.kaoriFileName || DRIVE_KAORI_NAME } : {}),
     count: history.length,
     history,
@@ -413,6 +417,14 @@ async function driveSync() {
 }
 // 設定画面を描いたときに 1 回だけ呼ぶ（Drive の欄を描き直しても二重にならないよう、別にしている）
 function driveBindSync() {
+  const sk = document.querySelector('[data-drive="save-key"]');
+  if (sk) sk.addEventListener('click', () => {
+    const v = String(document.querySelector('[data-drive="picker-key"]').value || '').trim();
+    if (!/^[A-Za-z0-9_-]{20,100}$/.test(v)) { toast('キーの形が違うようです（英数字の長い文字列を、そのまま貼ってね）'); return; }
+    store.d.ui.pickerKey = v; store.save();
+    toast('キーを保存しました。「共有ファイルを選ぶ」を押してね');
+    viewSettings();
+  });
   const pk = document.querySelector('[data-drive="pick-kaori"]');
   if (pk) pk.addEventListener('click', () => { if (!drive.busy) driveRun('共有ファイルを選んでいます…', driveChooseKaori); });
   const b = document.querySelector('[data-drive="sync"]');
@@ -445,13 +457,18 @@ function driveSyncHTML() {
       ${drivePickerReady() ? `<button class="btn block" data-drive="pick-kaori" ${drive.busy ? 'disabled' : ''}>${I.upload}共有ファイルを選ぶ（初回だけ）</button>` : ''}
       <p class="fine">${store.d.ui.kaoriFileId
     ? `「${esc(store.d.ui.kaoriFileName || DRIVE_KAORI_NAME)}」を選んであります。「記録をそろえる」「Drive に保存」のたびに、直近7日の解答（番号・選んだ符号・正誤・時刻だけ）を書きます。${store.d.ui.lastKaori ? `最後に書いた：${driveDate(new Date(store.d.ui.lastKaori).toISOString())}` : ''}`
-    : drivePickerReady() ? `ボタンを押して、Drive の「${DRIVE_KAORI_NAME}」を選んでください。もう 1 台で選んであれば、「記録をそろえる」で自動で入ります。` : '準備中です（Google Cloud の API キー待ち）。'}</p>
+    : drivePickerReady() ? `ボタンを押して、Drive の「${DRIVE_KAORI_NAME}」を選んでください。もう 1 台で選んであれば、「記録をそろえる」で自動で入ります。` : 'Google Cloud で作った API キーを下に貼ると、ボタンが出ます。もう 1 台で貼ってあれば、「記録をそろえる」で自動で入ります。'}</p>
+      <details class="pickerkey" ${drivePickerKey() ? '' : 'open'}>
+        <summary>${drivePickerKey() ? 'API キーを貼り直す' : 'API キーを貼る'}</summary>
+        <input type="text" data-drive="picker-key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AIza で始まるキー" aria-label="Picker の API キー">
+        <button class="btn block" data-drive="save-key">キーを保存</button>
+      </details>
       <p class="fine">この端末の印：${esc(deviceId())} ・ 回答履歴 ${mine}件${ls ? ` ・ 最後にそろえた：${driveDate(new Date(ls.at).toISOString())}（取り込み ${ls.imported}件、${ls.devices}台分）` : ''}</p>
     </section>`;
 }
 
 /* ---------- かおり・Claude に渡すファイル（Picker で一度選ぶ） ---------- */
-function drivePickerReady() { return !!DRIVE_PICKER_KEY; }
+function drivePickerReady() { return !!drivePickerKey(); }
 function driveLoadPicker() {
   return new Promise((resolve, reject) => {
     const done = () => window.gapi.load('picker', { callback: resolve, onerror: () => reject(new Error('ファイル選択画面を読み込めませんでした')) });
@@ -475,7 +492,7 @@ async function drivePickFile() {
     const picker = new google.picker.PickerBuilder()
       .addView(view)
       .setOAuthToken(token)
-      .setDeveloperKey(DRIVE_PICKER_KEY)
+      .setDeveloperKey(drivePickerKey())
       .setAppId(DRIVE_APP_ID)
       .setTitle(`「${DRIVE_KAORI_NAME}」を選んでください`)
       .setCallback((data) => {
