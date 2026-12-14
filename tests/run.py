@@ -398,6 +398,39 @@ def today_export_and_drive(P):
     assert not P.pg.query_selector(".drive-err")
 
 
+@test
+def pack_keeps_number(P):
+    # 作りものの問題。出典に番号ありの問題・なしの問題・番号が変な問題
+    qs = [
+        {"id": "n-q1", "subject": "電力", "unit": "番号テスト", "no": "E901", "source": "E901（テスト 問1）", "order": 1,
+         "text": "番号テスト 1 の答えは{{1}}。", "blanks": [{"label": "1", "choices": ["あ", "い", "う"], "answer": 0}], "explanation": ""},
+        {"id": "n-q2", "subject": "電力", "unit": "番号テスト", "no": " E902 ", "source": "テスト 問2", "order": 2,
+         "text": "番号テスト 2 の答えは{{1}}。", "blanks": [{"label": "1", "choices": ["あ", "い", "う"], "answer": 1}], "explanation": ""},
+        {"id": "n-q3", "subject": "電力", "unit": "番号テスト", "no": {"x": 1}, "source": "テスト 問3", "order": 3,
+         "text": "番号テスト 3 の答えは{{1}}。", "blanks": [{"label": "1", "choices": ["あ", "い", "う"], "answer": 2}], "explanation": ""},
+    ]
+    P.paste(F.pack_file())
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "番号テスト", "questions": qs}, ensure_ascii=False))
+    got = P.js("()=>['n-q1','n-q2','n-q3','t-q1'].map((id)=>store.d.questions[id].no ?? null)")
+    assert got == ["E901", "E902", None, None], got
+    # 取り込み直し後も残る（再読み込みしても）
+    P.reload()
+    assert P.js("()=>store.d.questions['n-q2'].no") == "E902"
+    labels = P.js("()=>['n-q1','n-q2','n-q3','t-q1'].map((id)=>srcLabel(store.d.questions[id]))")
+    assert labels == ["E901（テスト 問1）", "E902（テスト 問2）", "テスト 問3", "テスト 1"], labels
+    # 問題画面に出る
+    P.open("#/list"); P.pg.click('.qrow[data-id="n-q2"]'); P.pg.wait_for_timeout(300)
+    assert "E902（テスト 問2）" in P.pg.inner_text(".meta")
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['n-q2']); }")
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[0]; grade(store.d.questions['t-q1']); }")
+    # 今日の解答に番号が入る（番号のない問題には付かない）
+    h = P.js("()=>todayPayload()")
+    by = {e["id"]: e for e in h["history"]}
+    assert by["n-q2"].get("no") == "E902" and by["n-q2"]["marks"] == ["(2)"], by["n-q2"]
+    assert "no" not in by["t-q1"], by["t-q1"]
+
+
 # ---------------- 画面がひととおり開くか ----------------
 @test
 def all_screens_render(P):
