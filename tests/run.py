@@ -718,7 +718,13 @@ def picker_kaori_file(P):
     P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
     # キーがまだ無いあいだは、ボタンを出さない
     P.open("#/settings")
-    assert not P.pg.query_selector('[data-drive="pick-kaori"]') and "API キー待ち" in P.pg.inner_text("#sync")
+    assert not P.pg.query_selector('[data-drive="pick-kaori"]') and "API キーを下に貼る" in P.pg.inner_text("#sync")
+    # 形の違うキーは保存しない。正しい形なら保存してボタンが出る（キーは端末の中だけ）
+    P.pg.fill('[data-drive="picker-key"]', 'abc'); P.pg.click('[data-drive="save-key"]'); P.pg.wait_for_timeout(200)
+    assert not P.js("()=>store.d.ui.pickerKey") and "形が違う" in P.toast()
+    P.pg.fill('[data-drive="picker-key"]', ' AIzaTEST_key-0123456789abcdef '); P.pg.click('[data-drive="save-key"]'); P.pg.wait_for_timeout(300)
+    assert P.js("()=>store.d.ui.pickerKey") == "AIzaTEST_key-0123456789abcdef"
+    assert P.pg.query_selector('[data-drive="pick-kaori"]')
     # キーが入った（ここでは画面だけ差し替え）
     P.js("()=>{ window.drivePickerReady=()=>true; window.drivePickFile=async()=>({id:'K1', name:'denken3-回答_最新_共有用.json'}); window.driveToken=()=>Promise.resolve('tok'); viewSettings(); }")
     P.pg.click('[data-drive="pick-kaori"]'); P.pg.wait_for_timeout(800)
@@ -733,14 +739,15 @@ def picker_kaori_file(P):
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
     P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(900)
     syncs = [c for c in st["created"] if "回答履歴_同期" in c]
-    assert syncs and '"kaoriFileId":"K1"' in syncs[0], st["created"]
+    assert syncs and '"kaoriFileId":"K1"' in syncs[0] and '"pickerKey":"AIzaTEST_key-0123456789abcdef"' in syncs[0], st["created"]
     assert len(st["kpatch"]) == 2
     # もう 1 台（選んでいない端末）：同期ファイルから受け取って書く
     body = json.loads(syncs[0].split("\r\n\r\n")[-1].split("\r\n--")[0])
     st["sync"] = {"body": body}
-    P.js("()=>{ delete store.d.ui.kaoriFileId; delete store.d.ui.kaoriFileName; store.save(); window.driveToken=()=>Promise.resolve('tok'); }")
+    P.js("()=>{ delete store.d.ui.kaoriFileId; delete store.d.ui.kaoriFileName; delete store.d.ui.pickerKey; store.save(); window.driveToken=()=>Promise.resolve('tok'); }")
     P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(900)
     assert P.js("()=>store.d.ui.kaoriFileId") == "K1" and len(st["kpatch"]) == 3
+    assert P.js("()=>store.d.ui.pickerKey") == "AIzaTEST_key-0123456789abcdef"
     # 書けない（この端末では選んでいない扱い）→ 選び直しを案内
     st["deny"] = True
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); viewSettings(); }")

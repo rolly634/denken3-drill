@@ -581,3 +581,5 @@ details summary { cursor: pointer; font-size: 14px; color: var(--accent); margin
 .judge .jn { margin-right: 4px; }
 .judge .jf { margin: 6px 0 0; padding-top: 6px; border-top: 1px dashed color-mix(in srgb, var(--ng) 45%, transparent); }
 .judge .jf b { display: inline-block; margin-right: 6px; color: var(--ok); font-size: .85em; }
+.pickerkey { margin: 8px 0; }
+.pickerkey input { width: 100%; min-height: 40px; margin: 8px 0; box-sizing: border-box; font-size: 16px; }
