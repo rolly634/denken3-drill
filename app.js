@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.23.1';
+const APP_VERSION = '1.23.2';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -566,9 +566,10 @@ function searchQ(query) {
 }
 
 function viewList() {
-  app().innerHTML = `${topbar('問題一覧', '<span id="listcount"></span>')}
+  /* 見出しと検索欄はひとまとめにして、スクロールしても上に出しておく */
+  app().innerHTML = `<div class="listhead">${topbar('問題一覧', '<span id="listcount"></span>')}
     <div class="qsearch"><input type="search" data-act="qsearch" enterkeyhint="go" autocomplete="off"
-      placeholder="番号・出典で探す（T005、理論1）" aria-label="番号・出典で探す" value="${esc(listQuery)}"></div>
+      placeholder="番号・出典で探す（T005、理論1）" aria-label="番号・出典で探す" value="${esc(listQuery)}"></div></div>
     <div id="listbody"></div>`;
   const box = $('[data-act="qsearch"]');
   let timer = null;
@@ -1819,7 +1820,7 @@ document.addEventListener('click', (e) => {
   }
 });
 window.addEventListener('scroll', () => {
-  const tb = document.querySelector('.topbar');
+  const tb = document.querySelector('.listhead') || document.querySelector('.topbar');
   if (tb) tb.classList.toggle('scrolled', window.scrollY > 4);
 }, { passive: true });
 window.addEventListener('beforeinstallprompt', (e) => {
