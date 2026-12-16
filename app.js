@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.25.0';
+const APP_VERSION = '1.26.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -1465,16 +1465,7 @@ function viewSettings() {
     </section>
 
 
-    <section class="section" id="today">
-      <h2>今日の解答を共有</h2>
-      <p>今日（${localDay(Date.now())}）解いた ${todayHistory().length} 件ぶんの、問題番号・選んだ符号・正誤・時刻だけを書き出します。問題文・選択肢文・解説は入らないので、勉強仲間と答え合わせをするときに送れます。符号は問題データの元の番号（電験は (1)〜(5)、工担は ①〜）です。</p>
-      ${canShareFiles() ? `<button class="btn primary block" data-act="share-today">${I.upload}今日の解答を共有</button><div style="height:8px"></div>` : ''}
-      <div class="row">
-        <button class="btn" data-act="export-today">${I.download}書き出す</button>
-        ${typeof driveSaveToday === 'function' ? `<button class="btn" data-act="drive-today">${I.upload}Drive に保存</button>` : ''}
-      </div>
-      <p class="fine">Drive に保存すると、Drive の「denken3-drill」フォルダに「denken3-today-日付.json」として置きます（同じ日は上書き）。そのフォルダに入れられないときは「denken3-drill-保存」フォルダに置きます。</p>
-    </section>
+    ${sinceSectionHTML()}
 
     ${typeof driveSyncHTML === 'function' ? driveSyncHTML() : ''}
 
@@ -1544,6 +1535,7 @@ function viewSettings() {
   $('[data-act="drive-today"]')?.addEventListener('click', () => {
     if (typeof driveRun === 'function') driveRun('今日の解答を Drive に保存しています…', driveSaveToday);
   });
+  bindSince();
   $('[data-act="export-history"]').addEventListener('click', () => exportHistory(false));
   $('[data-act="share-history"]')?.addEventListener('click', () => exportHistory(true));
   showUsage();
@@ -1789,6 +1781,7 @@ function applyImported(remote) {
   const have = new Set(store.d.history.map(key));
   const cleared = Number(store.d.ui.historyClearedAt) || 0;
   const add = [];
+  const got = Date.now(); // 取り込んだ時刻。「前回の書き出し以降」で、あとから届いたもう 1 台の分も拾うため
   (Array.isArray(remote) ? remote : []).forEach((h) => {
     if (!h || typeof h.id !== 'string' || !Number.isFinite(h.at) || h.at <= cleared || have.has(key(h))) return;
     have.add(key(h));
@@ -1797,7 +1790,7 @@ function applyImported(remote) {
       at: h.at, ok: !!h.ok,
       picks: Array.isArray(h.picks) ? h.picks.slice() : [],
       results: Array.isArray(h.results) ? h.results.slice() : [],
-      mode: h.mode, subject: h.subject, device: h.device || '',
+      mode: h.mode, subject: h.subject, device: h.device || '', got,
     });
   });
   if (!add.length) return 0;
@@ -1866,6 +1859,132 @@ async function exportToday(share) {
   if (r === 'shared') toast(`今日の解答（${payload.count}件）を共有しました`);
   else if (r === 'downloaded') toast(`今日の解答（${payload.count}件）を書き出しました`);
   else if (r === 'failed') toast('共有できませんでした。「書き出す」を使ってください');
+}
+
+/* ---------------- 前回の書き出し以降（v1.26.0） ----------------
+   日付（0時）ではなく「前回書き出した時刻」で切る。夜中に日付をまたいで解いても、欠けも重なりもしない。
+   前回の時刻（ui.cutAt）はこの端末に残す。書き出せたとき（共有・ダウンロード・Drive に保存）だけ進める。
+   もう 1 台から「記録をそろえる」で取り込んだ解答は、解いた時刻が前回より前でも、取り込んだ時刻（got）で新しい分に入る。 */
+const DAY_EDGE_HOUR = 4; // はじめて使うときの区切り：最後に解いた日の朝4時から
+let sinceEdit = null; // 画面で時刻を手で直したとき（保存しない）
+function studyDayStart(t) {
+  const d = new Date(t);
+  if (d.getHours() < DAY_EDGE_HOUR) d.setDate(d.getDate() - 1);
+  d.setHours(DAY_EDGE_HOUR, 0, 0, 0);
+  return d.getTime();
+}
+function seenAt(h) { return Math.max(Number(h && h.at) || 0, Number(h && h.got) || 0); }
+function sinceDefault() {
+  const cut = Number(store.d.ui.cutAt);
+  if (Number.isFinite(cut) && cut > 0) return cut;
+  const hist = Array.isArray(store.d.history) ? store.d.history : [];
+  let last = 0;
+  hist.forEach((h) => { const t = seenAt(h); if (t > last) last = t; });
+  return studyDayStart(last || Date.now());
+}
+function sinceFrom() { return Number.isFinite(sinceEdit) ? sinceEdit : sinceDefault(); }
+function sinceHistory(from, to = Date.now()) {
+  return (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at && seenAt(h) >= from && seenAt(h) < to);
+}
+function hm(t) { const d = new Date(t); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
+function localStamp(t) { return `${localDay(t)} ${hm(t)}`; }
+function shortStamp(t) { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${hm(t)}`; }
+function compactStamp(t) { return `${localDay(t).replace(/-/g, '')}-${hm(t).replace(':', '')}`; }
+function inputStamp(t) { return `${localDay(t)}T${hm(t)}`; } // datetime-local の値
+// 前回の書き出し以降の history-v1（scope: 'since'）。中身は今日の分と同じく、番号・符号・正誤・時刻だけ。
+function sincePayload(from, to = Date.now()) {
+  const list = sinceHistory(from, to);
+  if (!list.length) return null;
+  const history = answersOnly(list);
+  return {
+    format: 'denken3-drill/history-v1',
+    scope: 'since',
+    from: localStamp(from),
+    to: localStamp(to),
+    fromAt: from,
+    toAt: to,
+    app: APP_VERSION,
+    exportedAt: new Date(to).toISOString(),
+    count: history.length,
+    history,
+  };
+}
+// 例：denken3-new-20261216-2130_20261217-0110.json（どこからどこまでか名前で分かる）
+function sinceFileName(from, to) { return `denken3-new-${compactStamp(from)}_${compactStamp(to)}.json`; }
+function markCut(from, to) {
+  store.d.ui.cutPrev = from; store.d.ui.cutAt = to; sinceEdit = null; store.save();
+}
+function sinceSectionHTML() {
+  const ui = store.d.ui;
+  const from = sinceFrom();
+  const n = sinceHistory(from).length;
+  const prev = Number(ui.cutPrev) || 0;
+  const cut = Number(ui.cutAt) || 0;
+  const note = cut
+    ? `前回は ${shortStamp(prev || cut)}〜${shortStamp(cut)} の分を出しました。`
+    : `はじめは、最後に解いた日の朝${DAY_EDGE_HOUR}時からにしています。`;
+  const drv = typeof driveSaveSince === 'function';
+  return `<section class="section" id="since">
+      <h2>新しい解答を共有</h2>
+      <p>前回書き出したあとに解いた分だけを出します。日付ではなく時刻で切るので、夜中に日付をまたいでも欠けません。中身は問題番号・選んだ符号・正誤・時刻だけで、問題文・選択肢文・解説は入りません。</p>
+      <label class="since-from">ここから <input type="datetime-local" data-act="since-from" value="${inputStamp(from)}"></label>
+      <p data-slot="since-n"><b>${n}件</b>（${shortStamp(from)} から今まで）</p>
+      ${canShareFiles() ? `<button class="btn primary block" data-act="share-since">${I.upload}新しい解答を共有</button><div style="height:8px"></div>` : ''}
+      <div class="row">
+        <button class="btn" data-act="export-since">${I.download}書き出す</button>
+        ${drv ? `<button class="btn" data-act="drive-since">${I.upload}Drive に保存</button>` : ''}
+      </div>
+      <p class="fine">${note}書き出すと、次はその時刻からになります。前の分も入れたいときは「ここから」の時刻を戻してください。${prev ? ` <button class="linkbtn" data-act="since-prev">前回の始まり（${shortStamp(prev)}）に戻す</button>` : ''}</p>
+      <p class="fine">ファイル名は「denken3-new-始まり_終わり.json」（例 denken3-new-20261216-2130_20261217-0110.json）。${drv ? 'Drive に保存すると「denken3-drill」フォルダに置き、もう 1 台の記録もそろえ、共有用ファイルも更新します。' : ''}</p>
+      <details id="today">
+        <summary>日付で出す（今日 ${localDay(Date.now())} の0時から、${todayHistory().length} 件）</summary>
+        <p>今日の0時からの分を「denken3-today-日付.json」で出します（前回の時刻は変わりません）。</p>
+        <div class="row">
+          <button class="btn" data-act="export-today">${I.download}今日の分を書き出す</button>
+          ${typeof driveSaveToday === 'function' ? `<button class="btn" data-act="drive-today">${I.upload}今日の分を Drive に保存</button>` : ''}
+        </div>
+      </details>
+    </section>`;
+}
+function bindSince() {
+  const inp = $('[data-act="since-from"]');
+  const slot = $('[data-slot="since-n"]');
+  const refresh = () => {
+    const from = sinceFrom();
+    if (slot) slot.innerHTML = `<b>${sinceHistory(from).length}件</b>（${esc(shortStamp(from))} から今まで）`;
+  };
+  inp?.addEventListener('change', () => {
+    const t = new Date(inp.value).getTime(); // "YYYY-MM-DDTHH:MM" は端末の時刻として読む
+    sinceEdit = Number.isFinite(t) ? t : null;
+    if (!Number.isFinite(t)) inp.value = inputStamp(sinceFrom());
+    refresh();
+  });
+  $('[data-act="since-prev"]')?.addEventListener('click', () => {
+    const prev = Number(store.d.ui.cutPrev);
+    if (!prev) return;
+    sinceEdit = prev;
+    if (inp) inp.value = inputStamp(prev);
+    refresh();
+  });
+  $('[data-act="export-since"]')?.addEventListener('click', () => exportSince(false));
+  $('[data-act="share-since"]')?.addEventListener('click', () => exportSince(true));
+  $('[data-act="drive-since"]')?.addEventListener('click', () => {
+    if (typeof driveRun === 'function') driveRun('新しい解答を Drive に保存しています…', driveSaveSince);
+  });
+}
+async function exportSince(share) {
+  await store.flush();
+  const from = sinceFrom();
+  const to = Date.now();
+  const payload = sincePayload(from, to);
+  if (!payload) { toast(`${shortStamp(from)} から後に解いた問題はまだありません`); return; }
+  const r = await saveJSONFile(sinceFileName(from, to), payload, share, `電験三種ドリル ${shortStamp(from)}〜${shortStamp(to)} の解答`);
+  const range = `${shortStamp(from)}〜${shortStamp(to)}`;
+  if (r === 'shared' || r === 'downloaded') {
+    markCut(from, to);
+    toast(`${range} の解答（${payload.count}件）を${r === 'shared' ? '共有' : '書き出'}しました。次は ${shortStamp(to)} からです`, 6000);
+    viewSettings();
+  } else if (r === 'failed') toast('共有できませんでした。「書き出す」を使ってください');
 }
 
 async function exportHistory(share) {
