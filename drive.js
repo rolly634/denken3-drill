@@ -141,7 +141,7 @@ async function driveList() {
 }
 
 /* ---------- 画面 ---------- */
-function driveKind(name) { return /history|today|回答/i.test(name) ? '回答履歴' : /backup/i.test(name) ? 'バックアップ' : /pack|パック/i.test(name) ? 'まとめパック' : '問題ファイル'; }
+function driveKind(name) { return /history|today|new-|回答/i.test(name) ? '回答履歴' : /backup/i.test(name) ? 'バックアップ' : /pack|パック/i.test(name) ? 'まとめパック' : '問題ファイル'; }
 function driveDate(iso) { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
 
 function driveBoxHTML() {
@@ -548,6 +548,40 @@ async function driveSaveHistory() {
   if (drive.files) drive.files = await driveList();
 }
 
+// 前回の書き出し以降の解答（history-v1、scope: 'since'）を「denken3-new-始まり_終わり.json」で保存する（v1.26.0）。
+// 先にもう 1 台の記録をそろえるので、取り込んだ分も入る。書けたら次の始まりをこの時刻に進める。
+async function driveSaveSince() {
+  await store.flush();
+  let syncNote = '';
+  try {
+    const r = await driveSync();
+    if (r.imported) syncNote = `。もう 1 台の記録を ${r.imported}件取り込みました`;
+  } catch (e) {
+    if (/ログインが切れました/.test(e.message)) throw e;
+    syncNote = `。記録をそろえるのはつまずきました（${e.message}）`;
+  }
+  const from = sinceFrom();
+  const to = Date.now();
+  const payload = sincePayload(from, to);
+  if (!payload) { toast(`${shortStamp(from)} から後に解いた問題はまだありません${syncNote}`, 6000); return; }
+  const name = sinceFileName(from, to);
+  const { where } = await driveWrite(name, JSON.stringify(payload), false);
+  markCut(from, to);
+  let kaoriNote = '';
+  if (store.d.ui.kaoriFileId) {
+    try {
+      const w = await driveSaveKaori();
+      if (w) kaoriNote = `。共有用ファイルも直近7日（${w.count}件）に更新しました`;
+    } catch (e) {
+      if (/ログインが切れました/.test(e.message)) throw e;
+      kaoriNote = `。共有用ファイルはつまずきました（${e.message}）`;
+    }
+  }
+  toast(`${shortStamp(from)}〜${shortStamp(to)} の解答（${payload.count}件）を「${where}」に保存しました：${name}${syncNote}${kaoriNote}`, 9000);
+  if (drive.files) drive.files = await driveList();
+  setTimeout(() => { if (document.getElementById('since')) viewSettings(); }, 0);
+}
+
 // 今日の解答だけ（history-v1、scope: 'day'）を「denken3-today-日付.json」に保存する。同じ日は上書き。
 async function driveSaveToday() {
   await store.flush();
@@ -577,5 +611,5 @@ async function driveSaveToday() {
   }
   toast(`今日の解答（${payload.count}件）を「${where}」に保存しました${syncNote}${kaoriNote}`, 8000);
   if (drive.files) drive.files = await driveList();
-  setTimeout(() => { if (document.getElementById('today')) viewSettings(); }, 0);
+  setTimeout(() => { if (document.getElementById('since')) viewSettings(); }, 0);
 }

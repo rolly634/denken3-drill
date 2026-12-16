@@ -378,6 +378,7 @@ def today_export_and_drive(P):
     P.js("()=>{ store.d.history.unshift({id:'t-q3', at:Date.now()-86400000*2, ok:true, picks:[3], results:[true], mode:'list', subject:'電力'}); store.save(); }")
     P.open("#/settings")
     assert "1 件" in P.pg.inner_text("#today")
+    P.js("()=>{ document.getElementById('today').open=true; }")  # v1.26.0 から「新しい解答を共有」の中の折りたたみ
     with P.pg.expect_download() as dl:
         P.pg.click('[data-act="export-today"]')
     name = dl.value.suggested_filename
@@ -393,6 +394,7 @@ def today_export_and_drive(P):
     assert P.js("()=>[origMark('工担法規', 0), origMark('理論', 4)]") == ["①", "(5)"]
     # Drive に保存
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.js("()=>{ document.getElementById('today').open=true; }")
     P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(800)
     days = [p for p in posts if "denken3-today-" in p[1]]
     assert days and days[0][0] == "POST", posts
@@ -403,6 +405,77 @@ def today_export_and_drive(P):
     # v1.23.4 の共有ファイルはもう書かない・リンク共有もしない
     assert not [p for p in posts if "denken3-回答_最新.json" in p[1]], posts
     assert not perms, perms
+
+
+@test
+def since_cut_across_midnight(P):
+    """前回の書き出し以降で切る（v1.26.0）。日付をまたいでも欠けない・重ならない。取り込んだ分は取り込んだ時刻で入る。"""
+    posts = []
+
+    def api(route):
+        req = route.request
+        u = req.url
+        if "upload/drive" in u:
+            posts.append((req.method, req.post_data or ""))
+            return route.fulfill(body='{"id":"N1"}', content_type="application/json")
+        if "denken3-drill" in u.replace("%27", "'").replace("+", " "):
+            return route.fulfill(body='{"files":[{"id":"F1","name":"denken3-drill"}]}', content_type="application/json")
+        return route.fulfill(body='{"files":[]}', content_type="application/json")
+
+    P.ctx.route("https://www.googleapis.com/**", api)
+    P.paste(F.pack_file())
+    T = "(y,m,d,h,mi)=>new Date(y,m-1,d,h,mi).getTime()"
+    # 区切りの計算（端末の時刻で）
+    assert P.js(f"()=>{{ const T={T}; return [studyDayStart(T(2026,12,17,1,10))===T(2026,12,16,4,0), studyDayStart(T(2026,12,17,4,0))===T(2026,12,17,4,0)]; }}") == [True, True]
+    # はじめて：最後に解いた日の朝4時から。前の日の 3:00 は入らず、21:00 と翌 1:00 が入る
+    r = P.js(f"""()=>{{ const T={T};
+      store.d.history=[{{id:'t-q1',at:T(2026,12,16,3,0),ok:true,picks:[0],results:[true],mode:'list',subject:'理論'}},
+                       {{id:'t-q2',at:T(2026,12,16,21,0),ok:false,picks:[1],results:[false],mode:'list',subject:'理論'}},
+                       {{id:'t-q3',at:T(2026,12,17,1,0),ok:true,picks:[2],results:[true],mode:'list',subject:'電力'}}];
+      delete store.d.ui.cutAt; store.save();
+      const from=sinceFrom(), p=sincePayload(from, T(2026,12,17,1,10));
+      return [from===T(2026,12,16,4,0), p.scope, p.count, p.history.map(h=>h.id), sinceFileName(from, T(2026,12,17,1,10))]; }}""")
+    assert r == [True, "since", 2, ["t-q2", "t-q3"], "denken3-new-20261216-0400_20261217-0110.json"], r
+    # 前回を 12/17 1:10 にしたあと、取り込んだ分（解いたのは前でも取り込んだのが後）と新しく解いた分が入る
+    r = P.js(f"""()=>{{ const T={T};
+      markCut(T(2026,12,16,4,0), T(2026,12,17,1,10));
+      const none = sincePayload(sinceFrom(), T(2026,12,17,1,20)) === null;
+      store.d.history.push({{id:'t-q1',at:T(2026,12,16,22,0),got:T(2026,12,17,1,15),ok:true,picks:[0],results:[true],mode:'list',subject:'理論'}});
+      const p = sincePayload(sinceFrom(), T(2026,12,17,1,20));
+      return [none, p.count, p.from, p.to]; }}""")
+    assert r == [True, 1, "2026-12-17 01:10", "2026-12-17 01:20"], r
+    # 取り込みで got が付く
+    assert P.js("()=>{ applyImported([{id:'t-q2', at:Date.now()-3600000, ok:true, picks:[0], results:[true], mode:'list', subject:'理論', device:'dX'}]); const h=store.d.history.find(x=>x.device==='dX'); return !!h && h.got>=h.at; }")
+    # 画面：書き出すと次の始まりが今になり、件数が 0 に戻る
+    P.js("()=>{ store.d.history = store.d.history.filter(h=>h.device==='dX'); store.d.ui.cutAt = Date.now()-7200000; store.d.history.push({id:'t-q2', at:Date.now()-60000, ok:false, picks:[3], results:[false], mode:'list', subject:'理論'}); store.save(); }")
+    P.open("#/settings")
+    n = P.pg.inner_text('[data-slot="since-n"]')
+    assert "2件" in n, n  # 取り込んだ 1 件（1 時間前）＋ 1 分前の 1 件
+    with P.pg.expect_download() as dl:
+        P.pg.click('[data-act="export-since"]')
+    name = dl.value.suggested_filename
+    raw = open(dl.value.path(), encoding="utf-8").read()
+    h = json.loads(raw)
+    assert name.startswith("denken3-new-") and name.endswith(".json"), name
+    assert h["scope"] == "since" and h["count"] == 2 and "got" not in raw and "抵抗" not in raw, raw[:300]
+    P.pg.wait_for_timeout(300)
+    assert "0件" in P.pg.inner_text('[data-slot="since-n"]')
+    assert P.js("()=>store.d.ui.cutAt > Date.now()-60000 && store.d.ui.cutPrev > 0")
+    # 時刻を手で戻すと、前の分がまた数えられる
+    P.pg.click('[data-act="since-prev"]'); P.pg.wait_for_timeout(100)
+    assert "2件" in P.pg.inner_text('[data-slot="since-n"]')
+    # Drive に保存：名前に範囲、scope since、前回の時刻が進む
+    P.js("()=>{ store.d.history.push({id:'t-q3', at:Date.now()-1000, ok:true, picks:[2], results:[true], mode:'list', subject:'電力'}); store.save(); }")
+    P.js("()=>store.flush()")
+    P.reload()  # 手で戻した時刻（保存しない）を消す
+    P.open("#/settings")
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    before = P.js("()=>store.d.ui.cutAt")
+    P.pg.click('[data-act="drive-since"]'); P.pg.wait_for_timeout(900)
+    news = [p for p in posts if "denken3-new-" in p[1]]
+    assert news and news[0][0] == "POST" and '"scope":"since"' in news[0][1] and '"count":1' in news[0][1], posts
+    assert P.js("()=>store.d.ui.cutAt") > before
+    assert not P.pg.query_selector(".drive-err")
 
 
 @test
