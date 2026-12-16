@@ -32,7 +32,7 @@ const drivePickerKey = () => DRIVE_PICKER_KEY || String(store.d.ui.pickerKey || 
 const DRIVE_APP_ID = '326647858563'; // Google Cloud のプロジェクト番号（クライアント ID の頭の数字。秘密ではない）
 const DRIVE_KAORI_NAME = 'denken3-回答_最新_共有用.json';
 
-const drive = { token: '', exp: 0, asking: null, files: null, busy: '', err: '', folderId: '', saveFolderId: '', mainDenied: false };
+const drive = { token: '', exp: 0, asking: null, files: null, busy: '', err: '', area: 'import', folderId: '', saveFolderId: '', mainDenied: false };
 
 function driveLoadGis() {
   return new Promise((resolve, reject) => {
@@ -154,40 +154,45 @@ function driveBoxHTML() {
         return `<li><div class="drive-f"><b>${esc(f.name)}</b><span>${esc(driveKind(f.name))} ・ ${driveDate(f.modifiedTime)}${f.size ? ` ・ ${fmtBytes(Number(f.size))}` : ''}${isNew ? ' ・ <em>新しい版</em>' : ''}</span></div>
           ${driveKind(f.name) === '回答履歴' ? '' : `<button class="btn" data-drive="get" data-id="${esc(f.id)}" data-name="${esc(f.name)}" ${drive.busy ? 'disabled' : ''}>取り込む</button>`}</li>`;
       }).join('')}</ul>`
-      : `<p class="fine">Drive の「${DRIVE_FOLDER}」「${DRIVE_SAVE_FOLDER}」フォルダに .json ファイルが見つかりません。</p>`;
+      : `<p class="fine left">Drive の「${DRIVE_FOLDER}」「${DRIVE_SAVE_FOLDER}」フォルダに .json ファイルが見つかりません。</p>`;
   }
-  return `${drive.busy ? `<p class="drive-busy">${esc(drive.busy)}</p>` : ''}${drive.err ? `<p class="drive-err">${esc(drive.err)}</p>` : ''}${list}`;
+  return `${driveStatusInner('import')}${list}`;
+}
+// 作業中・失敗の知らせ。押したボタンのある欄（area）にだけ出す（v1.27.0）。
+function driveStatusInner(area) {
+  if ((drive.area || 'import') !== area) return '';
+  return `${drive.busy ? `<p class="drive-busy">${esc(drive.busy)}</p>` : ''}${drive.err ? `<p class="drive-err">${esc(drive.err)}</p>` : ''}`;
 }
 
+// 「問題を取り込む」の中に置く、Drive から取り込む部分（v1.27.0 で Drive に保存・回答履歴は「バックアップ」へ移した）。
 function driveSettingsHTML() {
   const lp = store.d.ui.lastPack;
-  const hs = store.d.ui.lastHistoryDrive;
-  return `<section class="section" id="drive">
-      <h2>Google Drive</h2>
-      <p>Google でログインして、Drive の「${DRIVE_FOLDER}」フォルダにある問題のまとめパックを取り込めます。「Drive に保存」で、バックアップを同じフォルダに保存できます（そのフォルダに入れられないときは「${DRIVE_SAVE_FOLDER}」フォルダに置きます）。${lp ? `<br>最後に取り込んだパック：${esc(lp.title || '（名前なし）')}（${driveDate(new Date(lp.at).toISOString())}）` : ''}</p>
-      <div class="row">
-        <button class="btn primary" data-drive="list" ${drive.busy ? 'disabled' : ''}>${I.download}Drive を見る</button>
-        <button class="btn" data-drive="backup" ${drive.busy ? 'disabled' : ''}>${I.upload}Drive に保存</button>
-      </div>
-      <button class="btn block" data-drive="history" ${drive.busy ? 'disabled' : ''}>${I.upload}回答履歴を Drive に保存</button>
-      <p class="fine">回答履歴は同じフォルダの「${DRIVE_HISTORY_NAME}」に毎回上書きで保存します（問題文・選択肢文は含みません）。${hs ? `最後に保存：${driveDate(new Date(hs).toISOString())}` : ''}</p>
+  return `<div class="drive-import" id="drive">
+      <button class="btn block" data-drive="list" ${drive.busy ? 'disabled' : ''}>${I.download}Drive を見る（まとめパック・バックアップ）</button>
+      <p class="fine left">Google でログインして、Drive の「${DRIVE_FOLDER}」フォルダ（入れられないときに使う「${DRIVE_SAVE_FOLDER}」も）にあるファイルを取り込みます。${lp ? `最後に取り込んだパック：${esc(lp.title || '（名前なし）')}（${driveDate(new Date(lp.at).toISOString())}）` : ''}</p>
       <div data-slot="drive">${driveBoxHTML()}</div>
-    </section>`;
+    </div>`;
 }
 
 function driveRefresh() {
   const sec = document.getElementById('drive');
-  if (!sec) return;
-  sec.outerHTML = driveSettingsHTML();
-  driveBindSettings();
+  if (sec) {
+    sec.outerHTML = driveSettingsHTML();
+    driveBindSettings();
+  }
+  document.querySelectorAll('[data-slot="drive-status"]').forEach((el) => { el.innerHTML = driveStatusInner(el.dataset.area); });
+  // ほかの欄の Drive のボタンも、作業中は押せないようにする
+  document.querySelectorAll('[data-drive], [data-act="drive-since"], [data-act="drive-today"]').forEach((el) => {
+    if (el.tagName === 'BUTTON' && el.dataset.drive !== 'save-key') el.disabled = !!drive.busy;
+  });
 }
 
-async function driveRun(label, fn) {
+async function driveRun(label, fn, area = 'import') {
   // ログインがまだなら、押した直後（ほかの処理を待つ前）にログイン画面を出す。
   // 先に端末への保存などを待つと、iPad の Safari ではログイン画面が止められることがある。
   let login = null;
   if (!driveSignedIn()) { login = driveToken(); login.catch(() => {}); }
-  drive.busy = label; drive.err = ''; driveRefresh();
+  drive.busy = label; drive.err = ''; drive.area = area; driveRefresh();
   toast(login ? `Google のログイン画面でアカウントを選んでください。そのあと${label.replace(/…$/, '')}` : label);
   try { if (login) await login; await fn(); } catch (e) {
     drive.err = e.message || String(e);
@@ -201,22 +206,25 @@ function driveBindSettings() {
   driveLoadGis().catch(() => {}); // 押したときにすぐログイン画面を出せるよう、先に読み込んでおく
   const sec = document.getElementById('drive');
   if (!sec) return;
-  sec.querySelector('[data-drive="list"]').addEventListener('click', () => driveRun('Drive を見ています…', async () => { drive.files = await driveList(); }));
-  sec.querySelector('[data-drive="backup"]').addEventListener('click', () => driveRun('Drive にバックアップしています…', driveBackup));
-  sec.querySelector('[data-drive="history"]').addEventListener('click', () => driveRun('回答履歴を Drive に保存しています…', driveSaveHistory));
+  sec.querySelector('[data-drive="list"]').addEventListener('click', () => { if (!drive.busy) driveRun('Drive を見ています…', async () => { drive.files = await driveList(); }, 'import'); });
 
   sec.querySelectorAll('[data-drive="get"]').forEach((b) => b.addEventListener('click', () => {
     const { id, name } = b.dataset;
     let text = '';
     driveRun(`「${name}」を読み込んでいます…`, async () => {
       text = await (await driveFetch(`drive/v3/files/${encodeURIComponent(id)}?alt=media`)).text();
-    }).then(() => {
+    }, 'import').then(() => {
       if (!text) return;
       let fmt = '';
       try { fmt = JSON.parse(text).format; } catch (e) { /* importText が知らせる */ }
       if (fmt === 'denken3-drill/backup-v1') restoreBackup(text); else importText(text);
     });
   }));
+}
+// 「バックアップ」の欄の Drive のボタン。設定画面を描いたときに 1 回だけ呼ぶ（v1.27.0）。
+function driveBindBackup() {
+  document.querySelector('[data-drive="backup"]')?.addEventListener('click', () => { if (!drive.busy) driveRun('Drive にバックアップしています…', driveBackup, 'backup'); });
+  document.querySelector('[data-drive="history"]')?.addEventListener('click', () => { if (!drive.busy) driveRun('回答履歴を Drive に保存しています…', driveSaveHistory, 'backup'); });
 }
 
 function driveStamp(d) {
@@ -233,7 +241,7 @@ async function driveBackup() {
   store.d.ui.lastBackup = Date.now(); store.save();
   toast(`Drive の「${where}」に保存しました：${name}`, 5000);
   if (drive.files) drive.files = await driveList();
-  setTimeout(() => { if (document.getElementById('drive')) viewSettings(); }, 0); // 「最後のバックアップ」の表示を更新
+  setTimeout(() => { if (document.getElementById('backup')) viewSettings(); }, 0); // 「最後のバックアップ」の表示を更新
 }
 
 async function driveCreateIn(fid, name, body) {
@@ -426,7 +434,7 @@ function driveBindSync() {
     viewSettings();
   });
   const pk = document.querySelector('[data-drive="pick-kaori"]');
-  if (pk) pk.addEventListener('click', () => { if (!drive.busy) driveRun('共有ファイルを選んでいます…', driveChooseKaori); });
+  if (pk) pk.addEventListener('click', () => { if (!drive.busy) driveRun('共有ファイルを選んでいます…', driveChooseKaori, 'sync'); });
   const b = document.querySelector('[data-drive="sync"]');
   if (!b) return;
   b.addEventListener('click', () => {
@@ -442,29 +450,34 @@ function driveBindSync() {
       }
       toast(`そろえました：取り込み ${r.imported}件（Drive の記録 ${r.count}件、${r.devices}台分）${k}`, 7000);
       setTimeout(() => { if (document.getElementById('sync')) viewSettings(); }, 0);
-    });
+    }, 'sync');
   });
 }
+// v1.27.0 から「解き終わったら」の下の折りたたみ。ふだんは「Drive に送る」が一緒にそろえるので、
+// 送らずにそろえたいとき（解く前にもう 1 台の分を取り込む）と、共有用ファイルの初めの設定だけに使う。
+// 共有用ファイルがまだ決まっていない端末では開いておく。
 function driveSyncHTML() {
   const ls = store.d.ui.lastSync;
   const mine = (Array.isArray(store.d.history) ? store.d.history : []).length;
-  return `<section class="section" id="sync">
-      <h2>スマホとタブの記録をそろえる</h2>
-      <p>Google Drive を通して、もう 1 台の端末で解いた記録（正誤・苦手克服・回答履歴）をこの端末に取り込み、この端末の分も渡します。両方の端末で、解き終わったら押してください。「今日の解答を共有」の「Drive に保存」でも一緒にそろえます。</p>
-      <button class="btn primary block" data-drive="sync" ${drive.busy ? 'disabled' : ''}>${I.upload}記録をそろえる</button>
-      <p class="fine">足すだけで消さないので、何度押しても、どちらの端末から先に押しても大丈夫です。2 台でほぼ同時に押すと、片方の分が次に押すまで届かないことがあります。Drive の「${DRIVE_SYNC_NAME}」は共有しません。初めて押すときは、この端末のデータを先に Drive にバックアップします。</p>
+  const setup = !store.d.ui.kaoriFileId;
+  return `<details class="section fold" id="sync"${setup ? ' open' : ''}>
+      <summary><b>記録をそろえるだけ・共有ファイルの設定</b>${ls ? `<small>最後にそろえた：${driveDate(new Date(ls.at).toISOString())}</small>` : ''}</summary>
+      <p>送らずに、もう 1 台で解いた記録（正誤・苦手克服・回答履歴）だけを取り込み、この端末の分も渡します。解く前にもう 1 台の分を入れたいときに。「Drive に送る」を押せば、これも一緒にやります。</p>
+      <button class="btn block" data-drive="sync" ${drive.busy ? 'disabled' : ''}>${I.upload}記録をそろえる</button>
+      ${driveStatusHTML('sync')}
+      <p class="fine left">足すだけで消さないので、何度押しても、どちらの端末から先に押しても大丈夫です。2 台でほぼ同時に押すと、片方の分が次に押すまで届かないことがあります。Drive の「${DRIVE_SYNC_NAME}」は共有しません。初めて押すときは、この端末のデータを先に Drive にバックアップします。</p>
       <h3>かおりと Claude に渡すファイル</h3>
       ${drivePickerReady() ? `<button class="btn block" data-drive="pick-kaori" ${drive.busy ? 'disabled' : ''}>${I.upload}共有ファイルを選ぶ（初回だけ）</button>` : ''}
-      <p class="fine">${store.d.ui.kaoriFileId
-    ? `「${esc(store.d.ui.kaoriFileName || DRIVE_KAORI_NAME)}」を選んであります。「記録をそろえる」「Drive に保存」のたびに、直近7日の解答（番号・選んだ符号・正誤・時刻だけ）を書きます。${store.d.ui.lastKaori ? `最後に書いた：${driveDate(new Date(store.d.ui.lastKaori).toISOString())}` : ''}`
+      <p class="fine left">${store.d.ui.kaoriFileId
+    ? `「${esc(store.d.ui.kaoriFileName || DRIVE_KAORI_NAME)}」を選んであります。「Drive に送る」「記録をそろえる」のたびに、直近7日の解答（番号・選んだ符号・正誤・時刻だけ）を書きます。${store.d.ui.lastKaori ? `最後に書いた：${driveDate(new Date(store.d.ui.lastKaori).toISOString())}` : ''}`
     : drivePickerReady() ? `ボタンを押して、Drive の「${DRIVE_KAORI_NAME}」を選んでください。もう 1 台で選んであれば、「記録をそろえる」で自動で入ります。` : 'Google Cloud で作った API キーを下に貼ると、ボタンが出ます。もう 1 台で貼ってあれば、「記録をそろえる」で自動で入ります。'}</p>
       <details class="pickerkey" ${drivePickerKey() ? '' : 'open'}>
         <summary>${drivePickerKey() ? 'API キーを貼り直す' : 'API キーを貼る'}</summary>
         <input type="text" data-drive="picker-key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AIza で始まるキー" aria-label="Picker の API キー">
         <button class="btn block" data-drive="save-key">キーを保存</button>
       </details>
-      <p class="fine">この端末の印：${esc(deviceId())} ・ 回答履歴 ${mine}件${ls ? ` ・ 最後にそろえた：${driveDate(new Date(ls.at).toISOString())}（取り込み ${ls.imported}件、${ls.devices}台分）` : ''}</p>
-    </section>`;
+      <p class="fine left">この端末の印：${esc(deviceId())} ・ 回答履歴 ${mine}件${ls ? ` ・ 最後にそろえた：${driveDate(new Date(ls.at).toISOString())}（取り込み ${ls.imported}件、${ls.devices}台分）` : ''}</p>
+    </details>`;
 }
 
 /* ---------- かおり・Claude に渡すファイル（Picker で一度選ぶ） ---------- */
@@ -546,6 +559,7 @@ async function driveSaveHistory() {
   store.d.ui.lastHistoryDrive = Date.now(); store.save();
   toast(`回答履歴（${payload.count}件）を Drive の「${where}」に保存しました：${DRIVE_HISTORY_NAME}`, 5000);
   if (drive.files) drive.files = await driveList();
+  setTimeout(() => { if (document.getElementById('backup') && !drive.busy) viewSettings(); }, 0); // 「最後に保存」の表示を更新
 }
 
 // 前回の書き出し以降の解答（history-v1、scope: 'since'）を「denken3-new-始まり_終わり.json」で保存する（v1.26.0）。
@@ -563,20 +577,22 @@ async function driveSaveSince() {
   const from = sinceFrom();
   const to = Date.now();
   const payload = sincePayload(from, to);
-  if (!payload) { toast(`${shortStamp(from)} から後に解いた問題はまだありません${syncNote}`, 6000); return; }
+  // 共有用ファイル（直近7日）は、新しい分がなくても書く（もう 1 台から取り込んだ分を渡すため。v1.27.0）
+  const saveKaori = async () => {
+    if (!store.d.ui.kaoriFileId) return '';
+    try {
+      const w = await driveSaveKaori();
+      return w ? `。共有用ファイルも直近7日（${w.count}件）に更新しました` : '';
+    } catch (e) {
+      if (/ログインが切れました/.test(e.message)) throw e;
+      return `。共有用ファイルはつまずきました（${e.message}）`;
+    }
+  };
+  if (!payload) { toast(`${shortStamp(from)} から後に解いた問題はまだありません${syncNote}${await saveKaori()}`, 6000); return; }
   const name = sinceFileName(from, to);
   const { where } = await driveWrite(name, JSON.stringify(payload), false);
   markCut(from, to);
-  let kaoriNote = '';
-  if (store.d.ui.kaoriFileId) {
-    try {
-      const w = await driveSaveKaori();
-      if (w) kaoriNote = `。共有用ファイルも直近7日（${w.count}件）に更新しました`;
-    } catch (e) {
-      if (/ログインが切れました/.test(e.message)) throw e;
-      kaoriNote = `。共有用ファイルはつまずきました（${e.message}）`;
-    }
-  }
+  const kaoriNote = await saveKaori();
   toast(`${shortStamp(from)}〜${shortStamp(to)} の解答（${payload.count}件）を「${where}」に保存しました：${name}${syncNote}${kaoriNote}`, 9000);
   if (drive.files) drive.files = await driveList();
   setTimeout(() => { if (document.getElementById('since')) viewSettings(); }, 0);
