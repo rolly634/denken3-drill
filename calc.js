@@ -26,6 +26,27 @@ function calcData() {
   return c;
 }
 const calcList = () => Object.values(calcData().templates).sort((a, b) => (a.order ?? 1e9) - (b.order ?? 1e9) || String(a.id).localeCompare(String(b.id)));
+// 過去問の id → その途中式（v1.27.0）。テンプレートの id は「問題の id」-calc（B問題は a・b つき）、または figuresFrom で問題を指す。
+function calcForQuestion(qid) {
+  if (!qid) return [];
+  const ids = new Set([`${qid}-calc`, `${qid}a-calc`, `${qid}b-calc`]);
+  return calcList().filter((t) => ids.has(String(t.id)) || [].concat(t.figuresFrom || []).includes(qid));
+}
+function calcPartOf(t, qid) {
+  const m = String(t.id).match(/([ab])-calc$/);
+  return m && String(t.id) === `${qid}${m[1]}-calc` ? `(${m[1]})` : '';
+}
+// 問題画面に出すボタン。途中式がない問題では何も出さない。
+function calcLinkHTML(q) {
+  const list = q ? calcForQuestion(q.id) : [];
+  if (!list.length) return '';
+  return `<div class="to-calc"><span>詰まったら</span>${list.map((t) => `<button class="btn" data-act="to-calc" data-id="${esc(t.id)}" data-q="${esc(q.id)}">${I.calc}途中式で解く${calcPartOf(t, q.id)}<small>${t.steps.length}段</small></button>`).join('')}</div>`;
+}
+// 問題画面から開いた途中式なら、その問題（いまの演習）に戻れる
+function calcBackToPlay(L) {
+  const s = store.d.session;
+  return !!(L && L.from && s && s.cur && s.cur.id === L.from);
+}
 
 /* ---------------- 数式の計算 ----------------
    eval は使わず、小さな構文解析で計算する。
@@ -392,7 +413,7 @@ function calcApply(list) {
 }
 
 /* ---------------- セッション ---------------- */
-function calcStart(id, keepVars) {
+function calcStart(id, keepVars, from) {
   const C = calcData();
   const tpl = C.templates[id];
   if (!tpl) { toast('問題が見つかりません'); return; }
@@ -403,7 +424,8 @@ function calcStart(id, keepVars) {
     const same = Object.keys(inst.vars).every((k) => inst.vars[k] === C.live.vars[k]);
     if (same && Object.keys(inst.vars).length) { try { inst = calcInstance(tpl); } catch (e) { /* noop */ } }
   }
-  C.live = { id, vars: inst.vars, si: 0, tries: 0, hints: 0, steps: [], input: '', layer: 0, done: false, startedAt: Date.now() };
+  const back = from || (keepVars && C.live && C.live.id === id ? C.live.from : null) || null;
+  C.live = { id, vars: inst.vars, si: 0, tries: 0, hints: 0, steps: [], input: '', layer: 0, done: false, startedAt: Date.now(), ...(back ? { from: back } : {}) };
   store.save();
   if (location.hash === '#/calcplay') viewCalcPlay(); else go('#/calcplay');
 }
@@ -580,7 +602,8 @@ function calcDoneHTML(tpl, L, scope) {
     <p class="c-score"><b>${clean}</b> / ${tpl.steps.length} ステップを一発正解${clean === tpl.steps.length ? ' 🎉 パーフェクト！' : ''}</p>
     ${tpl.explanation ? `<h3>解説</h3><div class="expl">${rich(calcFill(tpl.explanation, scope))}</div>` : ''}
     <div class="btns">
-      <button class="btn primary" data-c="again">${calcHasVars(tpl) ? `${I.dice}同じ問題を別の数字で` : 'もう一回解く'}</button>
+      ${calcBackToPlay(L) ? '<a class="btn primary" href="#/play">問題に戻る</a>' : ''}
+      <button class="btn${calcBackToPlay(L) ? '' : ' primary'}" data-c="again">${calcHasVars(tpl) ? `${I.dice}同じ問題を別の数字で` : 'もう一回解く'}</button>
       <button class="btn" data-c="next">次の問題 ${I.next}</button>
       <button class="btn" data-c="ask">Claude に聞く文をコピー</button>
       <a class="btn" href="#/calc">一覧へ</a>
@@ -595,7 +618,7 @@ function calcRender() {
   const scope = calcScope();
   const st = L.done ? null : tpl.steps[L.si];
   const y = window.scrollY;
-  app().innerHTML = `${topbar('計算練習', `${esc(tpl.unit || tpl.subject)} ・ ステップ ${Math.min(L.si + 1, tpl.steps.length)}/${tpl.steps.length}`, (calcHasVars(tpl) ? `<button class="iconbtn" data-c="again" aria-label="別の数字で解き直す">${I.dice}</button>` : ''), '#/calc')}
+  app().innerHTML = `${topbar('計算練習', `${esc(tpl.unit || tpl.subject)} ・ ステップ ${Math.min(L.si + 1, tpl.steps.length)}/${tpl.steps.length}`, (calcHasVars(tpl) ? `<button class="iconbtn" data-c="again" aria-label="別の数字で解き直す">${I.dice}</button>` : ''), calcBackToPlay(L) ? '#/play' : '#/calc')}
     ${calcProblemHTML(tpl, scope)}
     ${calcStepsHTML(tpl, L, scope)}
     ${calcMsgHTML(L)}

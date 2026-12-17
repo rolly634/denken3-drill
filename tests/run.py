@@ -42,12 +42,18 @@ class Page:
         self.ctx.route("https://accounts.google.com/**", lambda r: r.fulfill(body="", content_type="text/javascript"))
         self.pg = self.ctx.new_page()
         self.errors = []
+        self.opened = False
         self.pg.on("pageerror", lambda e: self.errors.append(str(e)))
         self.pg.on("dialog", lambda d: d.accept())
 
     def open(self, hash="#/"):
+        before = self.pg.evaluate("()=>location.href") if self.opened else None
         self.pg.goto(U + hash)
         self.pg.wait_for_function("()=>typeof store!=='undefined' && !!store.d")
+        if before == U + hash:
+            # 今と同じ画面への goto はページを読み直さない（hashchange も起きない）ので、描き直して今の記録を映す
+            self.pg.evaluate("()=>render()")
+        self.opened = True
         self.pg.wait_for_timeout(150)
 
     def js(self, expr, arg=None):
@@ -55,10 +61,15 @@ class Page:
 
     def paste(self, text):
         self.open("#/settings")
-        self.js("()=>document.querySelector('details').open=true")
+        self.js("()=>document.querySelector('[data-act=\"import-text\"]').closest('details').open=true")
         self.pg.fill('[data-act="import-text"]', text)
         self.pg.click('[data-act="import-paste"]')
         self.pg.wait_for_timeout(400)
+
+    def click_in(self, sel, **kw):
+        """折りたたみ（details）の中のボタンを、たたみを開いてから押す（v1.27.0 で設定の多くを折りたたんだ）。"""
+        self.js("(s)=>{ let d=document.querySelector(s); while (d && (d=d.parentElement && d.parentElement.closest('details'))) d.open=true; }", sel)
+        self.pg.click(sel, **kw)
 
     def toast(self):
         return self.pg.inner_text("#toast")
@@ -135,7 +146,7 @@ def backup_export_and_restore(P):
     P.js("()=>{ store.d.progress['t-q1']={n:1,ok:0,streak:0,weak:true}; store.save(); }")
     P.open("#/settings")
     with P.pg.expect_download() as dl:
-        P.pg.click('[data-act="export"]')
+        P.click_in('[data-act="export"]')  # v1.27.0 から「バックアップ」の折りたたみの中
     path = dl.value.path()
     bk = json.load(open(path))
     assert bk["format"] == "denken3-drill/backup-v1" and len(bk["data"]["questions"]) == 4
@@ -157,7 +168,7 @@ def history_export_only(P):
     P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
     P.open("#/settings")
     with P.pg.expect_download() as dl:
-        P.pg.click('[data-act="export-history"]')
+        P.click_in('[data-act="export-history"]')
     raw = open(dl.value.path(), encoding="utf-8").read()
     h = json.loads(raw)
     assert h["format"] == "denken3-drill/history-v1" and h["count"] == 1 and h["app"] and h["exportedAt"]
@@ -332,7 +343,7 @@ def drive_save_history(P):
     tok = "()=>{ window.driveToken=()=>Promise.resolve('tok'); }"
 
     # 1回目：まだファイルがない → 新しく作る
-    P.js(tok); P.pg.click('[data-drive="history"]'); P.pg.wait_for_timeout(800)
+    P.js(tok); P.click_in('[data-drive="history"]'); P.pg.wait_for_timeout(800)
     posts = [c for c in calls if c[0] == "POST" and "upload/drive" in c[1]]
     assert len(posts) == 1, calls
     assert "denken3-history-latest.json" in posts[0][2] and "history-v1" in posts[0][2] and "F1" in posts[0][2]
@@ -341,14 +352,14 @@ def drive_save_history(P):
 
     # 2回目：アプリが作ったファイルがある → 上書き（PATCH）、新規作成しない
     calls.clear(); state["files"] = [{"id": "H1"}]
-    P.js(tok); P.pg.click('[data-drive="history"]'); P.pg.wait_for_timeout(800)
+    P.js(tok); P.click_in('[data-drive="history"]'); P.pg.wait_for_timeout(800)
     patches = [c for c in calls if c[0] == "PATCH"]
     assert len(patches) == 1 and "/files/H1" in patches[0][1] and "history-v1" in patches[0][2], calls
     assert not [c for c in calls if c[0] == "POST"]
 
     # 上書きできない（アプリが作ったものではない）→ 新しく作る
     calls.clear(); state["patch_status"] = 403
-    P.js(tok); P.pg.click('[data-drive="history"]'); P.pg.wait_for_timeout(800)
+    P.js(tok); P.click_in('[data-drive="history"]'); P.pg.wait_for_timeout(800)
     assert [c for c in calls if c[0] == "POST" and "upload/drive" in c[1]], calls
     assert not P.pg.query_selector(".drive-err")
 
@@ -377,10 +388,11 @@ def today_export_and_drive(P):
     # 昨日の回答は入らない
     P.js("()=>{ store.d.history.unshift({id:'t-q3', at:Date.now()-86400000*2, ok:true, picks:[3], results:[true], mode:'list', subject:'電力'}); store.save(); }")
     P.open("#/settings")
+    P.js("()=>{ document.getElementById('since-more').open=true; }")  # v1.27.0 から「ほかの出し方」の中
     assert "1 件" in P.pg.inner_text("#today")
     P.js("()=>{ document.getElementById('today').open=true; }")  # v1.26.0 から「新しい解答を共有」の中の折りたたみ
     with P.pg.expect_download() as dl:
-        P.pg.click('[data-act="export-today"]')
+        P.click_in('[data-act="export-today"]')
     name = dl.value.suggested_filename
     raw = open(dl.value.path(), encoding="utf-8").read()
     h = json.loads(raw)
@@ -395,7 +407,7 @@ def today_export_and_drive(P):
     # Drive に保存
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
     P.js("()=>{ document.getElementById('today').open=true; }")
-    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(800)
+    P.click_in('[data-act="drive-today"]'); P.pg.wait_for_timeout(800)
     days = [p for p in posts if "denken3-today-" in p[1]]
     assert days and days[0][0] == "POST", posts
     body = days[0][1]
@@ -452,7 +464,7 @@ def since_cut_across_midnight(P):
     n = P.pg.inner_text('[data-slot="since-n"]')
     assert "2件" in n, n  # 取り込んだ 1 件（1 時間前）＋ 1 分前の 1 件
     with P.pg.expect_download() as dl:
-        P.pg.click('[data-act="export-since"]')
+        P.click_in('[data-act="export-since"]')
     name = dl.value.suggested_filename
     raw = open(dl.value.path(), encoding="utf-8").read()
     h = json.loads(raw)
@@ -462,10 +474,11 @@ def since_cut_across_midnight(P):
     assert "0件" in P.pg.inner_text('[data-slot="since-n"]')
     assert P.js("()=>store.d.ui.cutAt > Date.now()-60000 && store.d.ui.cutPrev > 0")
     # 時刻を手で戻すと、前の分がまた数えられる
-    P.pg.click('[data-act="since-prev"]'); P.pg.wait_for_timeout(100)
+    P.click_in('[data-act="since-prev"]'); P.pg.wait_for_timeout(100)
     assert "2件" in P.pg.inner_text('[data-slot="since-n"]')
     # Drive に保存：名前に範囲、scope since、前回の時刻が進む
-    P.js("()=>{ store.d.history.push({id:'t-q3', at:Date.now()-1000, ok:true, picks:[2], results:[true], mode:'list', subject:'電力'}); store.save(); }")
+    # 書き出した時刻より後に解いた 1 件（前は Date.now()-1000 で、書き出しから 1 秒たたないうちだと前回より前になっていた）
+    P.js("()=>{ store.d.history.push({id:'t-q3', at:Math.max(Date.now(), store.d.ui.cutAt + 1), ok:true, picks:[2], results:[true], mode:'list', subject:'電力'}); store.save(); }")
     P.js("()=>store.flush()")
     P.reload()  # 手で戻した時刻（保存しない）を消す
     P.open("#/settings")
@@ -511,7 +524,7 @@ def drive_fallback_folder(P):
     P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
     P.open("#/settings")
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
-    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
+    P.click_in('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
     ups = [c for c in calls if c[0] == "POST" and "upload/drive" in c[1]]
     day = [c for c in ups if "denken3-today-" in c[2]]
     assert len(ups) >= 2 and '"F1"' in ups[0][2] and day and '"S1"' in day[0][2], [c[:2] for c in calls]
@@ -520,12 +533,12 @@ def drive_fallback_folder(P):
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
     # 2回目は最初から予備の置き場へ（F1 には行かない）
     calls.clear()
-    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
+    P.click_in('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
     ups = [c for c in calls if c[0] == "POST" and "upload/drive" in c[1]]
     assert ups and all('"F1"' not in c[2] for c in ups), [c[:2] for c in calls]
     # 失敗したら、ボタンの近くでも分かるように知らせる
     state["fail_all"] = True
-    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
+    P.click_in('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
     assert "できませんでした" in P.toast() and "500" in P.toast(), P.toast()
     assert P.pg.query_selector(".drive-err")
 
@@ -574,8 +587,8 @@ def drive_merge_devices(P):
     P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
     P.open("#/settings")
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); store.d.ui.shareFileId='W1'; store.d.ui.shareReady=true; }")
-    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(1000)
-    assert not P.pg.query_selector(".drive-err"), P.pg.inner_text("#drive")
+    P.click_in('[data-act="drive-today"]'); P.pg.wait_for_timeout(1000)
+    assert not P.pg.query_selector(".drive-err"), P.pg.inner_text("#app")
     me = P.js("()=>store.d.ui.deviceId")
     day = json.loads(patches["D1"])
     assert sorted(h["id"] for h in day["history"]) == ["t-q1", "x-q8"] and day["count"] == 2, day
@@ -585,7 +598,7 @@ def drive_merge_devices(P):
     assert perms == [("DELETE", "https://www.googleapis.com/drive/v3/files/W1/permissions/anyoneWithLink")], perms
     assert P.js("()=>[store.d.ui.shareStopped, store.d.ui.shareReady]") == [True, False]
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
-    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(1000)
+    P.click_in('[data-act="drive-today"]'); P.pg.wait_for_timeout(1000)
     assert len(perms) == 1
 
 
@@ -632,8 +645,8 @@ def drive_sync_two_devices(P):
     assert P.js("()=>store.d.history[0].device") == me
     P.open("#/settings")
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
-    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(1000)
-    assert not P.pg.query_selector(".drive-err"), P.pg.inner_text("#drive")
+    P.click_in('[data-drive="sync"]'); P.pg.wait_for_timeout(1000)
+    assert not P.pg.query_selector(".drive-err"), P.pg.inner_text("#app")
     # 初めてなので、先にこの端末を丸ごとバックアップ（1 回だけ）
     assert len(created) == 1 and f"denken3-backup-同期前-{me}-" in created[0], created
     # Drive のファイル：3 件＋この端末の 1 件、2 台分
@@ -650,20 +663,20 @@ def drive_sync_two_devices(P):
     # 取り込んだ解答は、共有ファイルに書くときも元の端末の印のまま
     assert P.js("()=>answersOnly(store.d.history).filter((h)=>h.device==='dOTHER').length") == 3
     # もう一度：何も増えない・バックアップもしない
-    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
+    P.click_in('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
     assert len(created) == 1 and P.js("()=>store.d.history.length") == 4 and patches[-1]["count"] == 4
     assert P.js("()=>store.d.progress['t-q1'].n") == 3
     # 書く前に別の端末が書いていたら、読み直してから書く
     st["body"]["history"].append({"id": "t-q2", "at": now - 20000, "ok": True, "picks": [0], "results": [True], "mode": "output", "subject": "理論", "device": "dOTHER"})
     st["bump"] = True
     n0 = len(reads)
-    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
+    P.click_in('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
     assert len(reads) - n0 == 2, len(reads) - n0
     assert patches[-1]["count"] == 5 and P.js("()=>store.d.history.length") == 5
     # 学習記録を消したあとは、前の解答を取り込み直さない（Drive からも消さない）
     P.pg.click('[data-act="reset-progress"]'); P.pg.wait_for_timeout(300)
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
-    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
+    P.click_in('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
     assert P.js("()=>store.d.history.length") == 0 and patches[-1]["count"] == 5
     assert P.js("()=>store.d.ui.deviceId") == me
 
@@ -692,7 +705,7 @@ def drive_sync_first_file(P):
     P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
     P.open("#/settings")
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
-    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(1200)
+    P.click_in('[data-act="drive-today"]'); P.pg.wait_for_timeout(1200)
     names = ["同期前" if "同期前" in c else "同期" if "回答履歴_同期" in c else "today" if "denken3-today-" in c else "share" if "回答_最新" in c else "?" for c in created]
     assert names == ["同期前", "同期", "today"], names
     sync = json.loads(created[1].split("\r\n\r\n")[-1].split("\r\n--")[0])
@@ -716,8 +729,8 @@ def drive_sync_first_file(P):
 
     P.ctx.route("https://www.googleapis.com/**", bad)
     n = P.js("()=>store.d.history.length")
-    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
-    assert "読めませんでした" in P.pg.inner_text("#drive") and not patched
+    P.click_in('[data-drive="sync"]'); P.pg.wait_for_timeout(800)
+    assert "読めませんでした" in P.pg.inner_text("#app") and not patched
     assert P.js("()=>store.d.history.length") == n
 
 
@@ -742,15 +755,15 @@ def drive_login_feedback(P):
     P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['t-q1']); }")
     P.open("#/settings")
     P.js("""()=>{ window.__asks=0; window.google={accounts:{oauth2:{initTokenClient:(o)=>({requestAccessToken:()=>{ window.__asks++; window.__o=o; }})}}}; drive.loginWait=500; }""")
-    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(100)
+    P.click_in('[data-act="drive-today"]'); P.pg.wait_for_timeout(100)
     assert "ログイン画面" in P.toast(), P.toast()
     assert P.js("()=>window.__asks") == 1  # 押してすぐ 1 回だけ出す
     P.pg.wait_for_timeout(900)
     assert "戻ってきませんでした" in P.toast(), P.toast()
-    assert "戻ってきませんでした" in P.pg.inner_text("#drive")
+    assert "戻ってきませんでした" in P.pg.inner_text("#app")
     # ポップアップが止められたとき
     P.js("""()=>{ window.google.accounts.oauth2.initTokenClient=(o)=>({requestAccessToken:()=>o.error_callback({type:'popup_failed_to_open'})}); }""")
-    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(300)
+    P.click_in('[data-act="drive-today"]'); P.pg.wait_for_timeout(300)
     assert "開けませんでした" in P.toast(), P.toast()
 
 
@@ -800,17 +813,18 @@ def picker_kaori_file(P):
     assert P.pg.query_selector('[data-drive="pick-kaori"]')
     # キーが入った（ここでは画面だけ差し替え）
     P.js("()=>{ window.drivePickerReady=()=>true; window.drivePickFile=async()=>({id:'K1', name:'denken3-回答_最新_共有用.json'}); window.driveToken=()=>Promise.resolve('tok'); viewSettings(); }")
-    P.pg.click('[data-drive="pick-kaori"]'); P.pg.wait_for_timeout(800)
-    assert not P.pg.query_selector(".drive-err"), P.pg.inner_text("#drive")
+    P.click_in('[data-drive="pick-kaori"]'); P.pg.wait_for_timeout(800)
+    assert not P.pg.query_selector(".drive-err"), P.pg.inner_text("#app")
     assert len(st["kpatch"]) == 1
     w = json.loads(st["kpatch"][0])
     assert w["format"] == "denken3-drill/history-v1" and w["scope"] == "week" and w["count"] == 1, w
     assert w["history"][0]["id"] == "t-q1" and "抵抗" not in st["kpatch"][0]
     assert P.js("()=>store.d.ui.kaoriFileId") == "K1"
-    assert "選んであります" in P.pg.inner_text("#sync")
+    assert "選んであります" in P.js("()=>document.getElementById('sync').textContent")  # 選んだあとは折りたたまれる（v1.27.0）
+    assert P.js("()=>document.getElementById('sync').open") is False
     # 「記録をそろえる」で、共有用ファイルの id も同期ファイルに入る・共有用ファイルも更新
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
-    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(900)
+    P.click_in('[data-drive="sync"]'); P.pg.wait_for_timeout(900)
     syncs = [c for c in st["created"] if "回答履歴_同期" in c]
     assert syncs and '"kaoriFileId":"K1"' in syncs[0] and '"pickerKey":"AIzaTEST_key-0123456789abcdef"' in syncs[0], st["created"]
     assert len(st["kpatch"]) == 2
@@ -818,13 +832,13 @@ def picker_kaori_file(P):
     body = json.loads(syncs[0].split("\r\n\r\n")[-1].split("\r\n--")[0])
     st["sync"] = {"body": body}
     P.js("()=>{ delete store.d.ui.kaoriFileId; delete store.d.ui.kaoriFileName; delete store.d.ui.pickerKey; store.save(); window.driveToken=()=>Promise.resolve('tok'); }")
-    P.pg.click('[data-drive="sync"]'); P.pg.wait_for_timeout(900)
+    P.click_in('[data-drive="sync"]'); P.pg.wait_for_timeout(900)
     assert P.js("()=>store.d.ui.kaoriFileId") == "K1" and len(st["kpatch"]) == 3
     assert P.js("()=>store.d.ui.pickerKey") == "AIzaTEST_key-0123456789abcdef"
     # 書けない（この端末では選んでいない扱い）→ 選び直しを案内
     st["deny"] = True
     P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); viewSettings(); }")
-    P.pg.click('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
+    P.click_in('[data-act="drive-today"]'); P.pg.wait_for_timeout(900)
     assert "共有ファイルを選ぶ" in P.toast(), P.toast()
 
 
@@ -1021,6 +1035,105 @@ def figure_white_panel(P):
     # 拡大しても白い台のまま
     P.pg.click(".qtext .figure.has-ink"); P.pg.wait_for_timeout(200)
     assert P.js("()=>getComputedStyle(document.querySelector('.zoom-inner')).backgroundColor") == "rgb(255, 255, 255)"
+
+
+# ---------------- 設定の入口（v1.27.0） ----------------
+@test
+def settings_one_send_button(P):
+    """解き終わったあとの大きいボタンは「新しい解答を Drive に送る」1 つ。ほかの出し方・バックアップの細かいのはたたむ。"""
+    P.paste(F.pack_file())
+    P.open("#/settings")
+    ids = P.js("()=>[...document.querySelectorAll('#app > section, #app > details')].map(e=>e.id).filter(Boolean)")
+    assert ids[:4] == ["since", "sync", "import", "backup"], ids
+    prim = P.js("()=>[...document.querySelectorAll('#since .btn.primary')].map(b=>b.dataset.act)")
+    assert prim == ["drive-since"], prim
+    assert P.js("()=>document.getElementById('since-more').open") is False
+    assert P.js("()=>!!document.querySelector('#since-more [data-act=\"export-since\"]') && !!document.querySelector('#since-more #today [data-act=\"export-today\"]')")
+    assert P.js("()=>!!document.querySelector('#import #drive [data-drive=\"list\"]')")
+    assert P.js("()=>!!document.querySelector('#backup .btn.primary[data-drive=\"backup\"]') && !!document.querySelector('#backup-more [data-drive=\"history\"]')")
+    # 共有用ファイルが決まるまでは「記録をそろえる」を開いておく。決まったらたたむ
+    assert P.js("()=>document.getElementById('sync').open") is True
+    P.js("()=>{ store.d.ui.kaoriFileId='K1'; viewSettings(); }")
+    assert P.js("()=>document.getElementById('sync').open") is False
+    assert "共有用ファイルも直近7日" in P.pg.inner_text("#since")
+    seen = P.js("""()=>[...document.querySelectorAll('#app button, #app label.btn')]
+      .filter(b=>b.offsetParent && /Drive|書き出|共有|保存|そろえ|送る|読み込|バックアップ/.test(b.textContent)).map(b=>b.textContent.trim())""")
+    assert len(seen) <= 3, seen
+
+
+@test
+def drive_status_near_button(P):
+    """Drive の作業中・失敗の知らせは、押したボタンの欄に出る。送るは新しい分がなくても共有用ファイルを書く。"""
+    st = {"fail": False, "kpatch": [], "new": []}
+
+    def api(route):
+        req = route.request
+        u = urllib.parse.unquote(req.url)
+        body = req.post_data or ""
+        if st["fail"] and req.method in ("POST", "PATCH"):
+            return route.fulfill(status=500, body='{"error":{"message":"boom"}}', content_type="application/json")
+        if req.method == "PATCH" and "/files/K1" in u:
+            st["kpatch"].append(body)
+            return route.fulfill(body='{"id":"K1"}', content_type="application/json")
+        if "fields=version" in u:
+            return route.fulfill(body='{"version":"1"}', content_type="application/json")
+        if "upload/drive" in u:
+            if "denken3-new-" in body:
+                st["new"].append(body)
+            return route.fulfill(body='{"id":"N1"}', content_type="application/json")
+        if "name='denken3-drill'" in u:
+            return route.fulfill(body='{"files":[{"id":"F1","name":"denken3-drill"}]}', content_type="application/json")
+        return route.fulfill(body='{"files":[]}', content_type="application/json")
+
+    P.ctx.route("https://www.googleapis.com/**", api)
+    P.paste(F.pack_file())
+    P.js("()=>{ store.d.ui.kaoriFileId='K1'; store.d.history.push({id:'t-q1', at:Date.now()-60000, ok:true, picks:[0], results:[true], mode:'list', subject:'理論'}); store.save(); }")
+    P.open("#/settings")
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-act="drive-since"]'); P.pg.wait_for_timeout(1200)
+    assert len(st["new"]) == 1 and '"scope":"since"' in st["new"][0], st
+    assert len(st["kpatch"]) == 1 and '"scope":"week"' in st["kpatch"][0]
+    # もう一度：新しい分はない。新しいファイルは作らず、共有用ファイルだけ書く
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-act="drive-since"]'); P.pg.wait_for_timeout(1200)
+    assert len(st["new"]) == 1 and len(st["kpatch"]) == 2, st
+    # バックアップの失敗はバックアップの欄に
+    st["fail"] = True
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-drive="backup"]'); P.pg.wait_for_timeout(1000)
+    assert P.pg.query_selector("#backup .drive-err") and not P.pg.query_selector("#since .drive-err") and not P.pg.query_selector("#drive .drive-err")
+    # そろえるの失敗はそろえるの欄に（前の知らせは消える）
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.click_in('[data-drive="sync"]'); P.pg.wait_for_timeout(1000)
+    assert P.pg.query_selector("#sync .drive-err") and not P.pg.query_selector("#backup .drive-err")
+
+
+@test
+def question_to_calc(P):
+    """問題画面から、つながっている途中式へ。戻ると同じ問題。記録は増えない。"""
+    P.paste(F.pack_file())
+    P.js("""()=>{ calcApply([
+      {id:'t-q1-calc', subject:'理論', unit:'テスト', title:'問1 の途中式', vars:{}, text:'問1', steps:[{name:'I',label:'電流',expr:'2'},{name:'P',label:'電力',expr:'4'}], explanation:'x'},
+      {id:'t-q2a-calc', subject:'理論', unit:'テスト', title:'問2(a)', vars:{}, text:'問2a', steps:[{name:'A',label:'a',expr:'1'}], explanation:'', figuresFrom:'t-q2'},
+      {id:'t-q2b-calc', subject:'理論', unit:'テスト', title:'問2(b)', vars:{}, text:'問2b', steps:[{name:'B',label:'b',expr:'1'}], explanation:'', figuresFrom:'t-q2'}]);
+      store.save(); }""")
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    b = P.pg.query_selector('[data-act="to-calc"]')
+    assert b and b.get_attribute("data-id") == "t-q1-calc" and "2段" in b.inner_text()
+    b.click(); P.pg.wait_for_timeout(300)
+    assert P.js("()=>[location.hash, store.d.calc.live.id]") == ["#/calcplay", "t-q1-calc"]
+    assert P.pg.get_attribute(".topbar a", "href") == "#/play"
+    P.js("()=>{ store.d.calc.live.done=true; store.save(); calcRender(); }")
+    P.pg.click('.c-done a.btn.primary:has-text("問題に戻る")'); P.pg.wait_for_timeout(300)
+    assert P.js("()=>[location.hash, store.d.session.cur.id, store.d.history.length]") == ["#/play", "t-q1", 0]
+    # B 問題は (a)(b) の 2 つ、途中式のない問題には出さない
+    assert P.js("()=>calcForQuestion('t-q2').map(t=>t.id)") == ["t-q2a-calc", "t-q2b-calc"]
+    assert P.js("()=>calcForQuestion('t-q4').length") == 0
+    P.js("()=>{ store.d.session.pos=store.d.session.queue.indexOf('t-q4'); store.d.session.cur=null; viewPlay(); }")
+    assert not P.pg.query_selector('[data-act="to-calc"]')
+    # 計算練習の一覧から開いたときの戻るは一覧
+    P.js("()=>calcStart('t-q2a-calc')"); P.pg.wait_for_timeout(200)
+    assert P.pg.get_attribute(".topbar a", "href") == "#/calc"
 
 
 # ---------------- 画面がひととおり開くか ----------------

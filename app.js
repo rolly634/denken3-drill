@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.26.0';
+const APP_VERSION = '1.27.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -855,6 +855,7 @@ function viewPlay() {
     </div>
     ${!direct && !c.graded && c.active == null && !c.picks.some((p) => p !== null) ? '<p class="tap-hint">空欄をタップすると選択肢が出ます</p>' : ''}
     <article class="qtext">${textHTML}${figuresHTML(q.figures)}</article>
+    ${typeof calcLinkHTML === 'function' ? calcLinkHTML(q) : ''}
     ${restHTML}
     ${directHTML}
     ${resultHTML}
@@ -1034,6 +1035,7 @@ function viewInput(s, q, counter) {
       ${isWeak(q.id) ? '<span class="tag weak">苦手</span>' : ''}
     </div>
     <article class="qtext input">${textHTML}${figuresHTML(q.figures)}</article>
+    ${typeof calcLinkHTML === 'function' ? calcLinkHTML(q) : ''}
     ${restHTML}
     ${judgeHTML(q, !c.shown[0], c.orders && c.orders[0])}
     <section class="explain" aria-label="解説">
@@ -1439,16 +1441,53 @@ function viewSettings() {
   const qs = allQ();
   const kotanN = Object.values(store.d.questions).filter(isKotan).length;
   const bySub = subjectsPresent(qs).map((s) => `<dt>${esc(s)}</dt><dd>${qs.filter((q) => q.subject === s).length}問</dd>`).join('');
-  app().innerHTML = `${topbar('設定・問題の取り込み')}
-    <section class="section">
+  const drv = typeof driveSettingsHTML === 'function';
+  const share = canShareFiles();
+  const nHist = Array.isArray(store.d.history) ? store.d.history.length : 0;
+  const importHTML = `<section class="section" id="import">
       <h2>問題を取り込む</h2>
       <p>Claude が作った問題ファイル（.json）を選んでください。同じ番号の問題は新しい内容で上書きされ、学習記録はそのまま残ります。</p>
       <label class="btn primary block">${I.upload}ファイルを選ぶ<input type="file" accept=".json,application/json,text/plain" class="visually-hidden" data-act="import-file"></label>
+      ${drv ? driveSettingsHTML() : ''}
       <details>
         <summary>テキストを貼り付けて取り込む</summary>
         <textarea data-act="import-text" placeholder='{"format":"denken3-drill/v1","questions":[...]} または公式カード（cards-v1）・計算問題（calc-v1）'></textarea>
         <div style="height:8px"></div>
         <button class="btn block" data-act="import-paste">貼り付けた内容を取り込む</button>
+      </details>
+    </section>`;
+  // ふだん使う「解き終わったら」を上に。問題がまだないときだけ「取り込む」を先にする（v1.27.0）
+  app().innerHTML = `${topbar('設定・問題の取り込み')}
+    ${qs.length ? '' : importHTML}
+    ${sinceSectionHTML()}
+
+    ${typeof driveSyncHTML === 'function' ? driveSyncHTML() : ''}
+
+    ${qs.length ? importHTML : ''}
+
+    <section class="section" id="backup">
+      <h2>バックアップ</h2>
+      <p>問題・学習記録・ブックマークは、この端末のブラウザの中に保存されています。<span data-slot="usage">使用量を調べています…</span></p>
+      <p>ブラウザのデータを消すとすべて失われるので、ときどきバックアップを保存しておいてください。${lastBackupText()}</p>
+      ${drv ? `<button class="btn primary block" data-drive="backup">${I.upload}Drive にバックアップ</button>${driveStatusHTML('backup')}`
+    : share ? `<button class="btn primary block" data-act="share">${I.upload}共有して保存（Google Drive など）</button>`
+      : `<button class="btn primary block" data-act="export">${I.download}バックアップを書き出す</button>`}
+      <details class="more" id="backup-more">
+        <summary>ほかの保存のしかた・読み込む</summary>
+        <div class="row">
+          ${drv && share ? `<button class="btn" data-act="share">${I.upload}共有して保存</button>` : ''}
+          ${drv || share ? `<button class="btn" data-act="export">${I.download}書き出す</button>` : ''}
+          <label class="btn">${I.upload}読み込む<input type="file" accept=".json,application/json" class="visually-hidden" data-act="restore"></label>
+        </div>
+        <p class="fine left">読み込むと、今のデータをバックアップの中身で置き換えます。ファイル選択で「Google Drive」（iPhone は「ファイル」→ Google Drive）から選べます。Drive にあるバックアップは、上の「問題を取り込む」の「Drive を見る」からも戻せます。</p>
+        <h3>回答履歴だけ（全期間、${nHist} 件）</h3>
+        <p>問題文・選択肢文は含みません。問題データと照らし合わせて確かめる用です。</p>
+        <div class="row">
+          ${drv ? `<button class="btn" data-drive="history">${I.upload}Drive に保存</button>` : ''}
+          ${share ? `<button class="btn" data-act="share-history">${I.upload}共有して保存</button>` : ''}
+          <button class="btn" data-act="export-history">${I.download}書き出す</button>
+        </div>
+        ${drv ? `<p class="fine left">Drive では「denken3-history-latest.json」に毎回上書きします。${store.d.ui.lastHistoryDrive ? `最後に保存：${shortStamp(store.d.ui.lastHistoryDrive)}` : ''}</p>` : ''}
       </details>
     </section>
 
@@ -1457,35 +1496,7 @@ function viewSettings() {
       ${qs.length ? `<dl class="kv">${bySub}<dt>合計</dt><dd>${qs.length}問</dd></dl>` : '<p>まだ問題がありません。</p>'}
       ${kotanN ? `<label class="check"><input type="checkbox" data-act="show-kotan"${store.d.ui.showKotan ? ' checked' : ''}> 工担 2デジ（${kotanN}問）を表示する</label>
       <p class="hint">外しているあいだは、一覧・検索・ランダム・苦手克服・ホームの数に出ません。問題と学習記録は消えていません。</p>` : ''}
-    </section>
-
-    <section class="section">
-      <h2>公式カード</h2>
-      <p>収録 ${Object.keys(store.d.cards).length}枚（学習済み ${cardCounts().learned}枚）</p>
-    </section>
-
-
-    ${sinceSectionHTML()}
-
-    ${typeof driveSyncHTML === 'function' ? driveSyncHTML() : ''}
-
-    ${typeof driveSettingsHTML === 'function' ? driveSettingsHTML() : ''}
-
-    <section class="section">
-      <h2>保存とバックアップ</h2>
-      <p>問題・学習記録・ブックマークは、この端末のブラウザの中に保存されています。<span data-slot="usage">使用量を調べています…</span></p>
-      <p>ブラウザのデータを消すとすべて失われるので、ときどきバックアップを Google Drive などに保存しておいてください。${lastBackupText()}</p>
-      ${canShareFiles() ? `<button class="btn primary block" data-act="share">${I.upload}共有して保存（Google Drive など）</button>` : ''}
-      <div class="row">
-        <button class="btn" data-act="export">${I.download}書き出す</button>
-        <label class="btn">${I.upload}読み込む<input type="file" accept=".json,application/json" class="visually-hidden" data-act="restore"></label>
-      </div>
-      <p class="fine">読み込むときは、ファイル選択で「Google Drive」（iPhone は「ファイル」→ Google Drive）から選べます。</p>
-      <p>回答履歴だけ（問題文・選択肢文は含まない）を書き出すこともできます。問題データと照らし合わせて確認する用途向けです。現在 ${Array.isArray(store.d.history) ? store.d.history.length : 0} 件。</p>
-      ${canShareFiles() ? `<button class="btn block" data-act="share-history">${I.upload}回答履歴だけ共有して保存</button>` : ''}
-      <div class="row">
-        <button class="btn" data-act="export-history">${I.download}回答履歴だけ書き出す</button>
-      </div>
+      <p>公式カード：収録 ${Object.keys(store.d.cards).length}枚（学習済み ${cardCounts().learned}枚）</p>
     </section>
 
     <section class="section">
@@ -1533,7 +1544,7 @@ function viewSettings() {
   $('[data-act="export-today"]').addEventListener('click', () => exportToday(false));
   $('[data-act="share-today"]')?.addEventListener('click', () => exportToday(true));
   $('[data-act="drive-today"]')?.addEventListener('click', () => {
-    if (typeof driveRun === 'function') driveRun('今日の解答を Drive に保存しています…', driveSaveToday);
+    if (typeof driveRun === 'function') driveRun('今日の解答を Drive に保存しています…', driveSaveToday, 'since');
   });
   bindSince();
   $('[data-act="export-history"]').addEventListener('click', () => exportHistory(false));
@@ -1541,6 +1552,7 @@ function viewSettings() {
   showUsage();
   if (typeof driveBindSettings === 'function') driveBindSettings();
   if (typeof driveBindSync === 'function') driveBindSync();
+  if (typeof driveBindBackup === 'function') driveBindBackup();
   $('[data-act="restore"]').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (f) restoreBackup(await f.text());
@@ -1924,27 +1936,42 @@ function sinceSectionHTML() {
     ? `前回は ${shortStamp(prev || cut)}〜${shortStamp(cut)} の分を出しました。`
     : `はじめは、最後に解いた日の朝${DAY_EDGE_HOUR}時からにしています。`;
   const drv = typeof driveSaveSince === 'function';
+  const share = canShareFiles();
+  // ふだん押すのは 1 つだけ（v1.27.0）。Drive があれば「Drive に送る」（同期・新しい解答のファイル・共有用ファイルを一度に）。
+  const main = drv
+    ? `<button class="btn primary block" data-act="drive-since" data-area="since">${I.upload}新しい解答を Drive に送る</button>
+      <p class="fine left">これ 1 つで、もう 1 台の記録をそろえ、新しい分を「denken3-drill」フォルダに置き${ui.kaoriFileId ? '、かおりと Claude が読む共有用ファイルも直近7日に更新します' : 'ます'}。</p>`
+    : share ? `<button class="btn primary block" data-act="share-since">${I.upload}新しい解答を共有</button>`
+      : `<button class="btn primary block" data-act="export-since">${I.download}新しい解答を書き出す</button>`;
+  const others = [
+    drv && share ? `<button class="btn" data-act="share-since">${I.upload}共有メニューで送る</button>` : '',
+    drv || share ? `<button class="btn" data-act="export-since">${I.download}ファイルに書き出す</button>` : '',
+  ].filter(Boolean).join('');
   return `<section class="section" id="since">
-      <h2>新しい解答を共有</h2>
-      <p>前回書き出したあとに解いた分だけを出します。日付ではなく時刻で切るので、夜中に日付をまたいでも欠けません。中身は問題番号・選んだ符号・正誤・時刻だけで、問題文・選択肢文・解説は入りません。</p>
-      <label class="since-from">ここから <input type="datetime-local" data-act="since-from" value="${inputStamp(from)}"></label>
+      <h2>解き終わったら</h2>
       <p data-slot="since-n"><b>${n}件</b>（${shortStamp(from)} から今まで）</p>
-      ${canShareFiles() ? `<button class="btn primary block" data-act="share-since">${I.upload}新しい解答を共有</button><div style="height:8px"></div>` : ''}
-      <div class="row">
-        <button class="btn" data-act="export-since">${I.download}書き出す</button>
-        ${drv ? `<button class="btn" data-act="drive-since">${I.upload}Drive に保存</button>` : ''}
-      </div>
-      <p class="fine">${note}書き出すと、次はその時刻からになります。前の分も入れたいときは「ここから」の時刻を戻してください。${prev ? ` <button class="linkbtn" data-act="since-prev">前回の始まり（${shortStamp(prev)}）に戻す</button>` : ''}</p>
-      <p class="fine">ファイル名は「denken3-new-始まり_終わり.json」（例 denken3-new-20261216-2130_20261217-0110.json）。${drv ? 'Drive に保存すると「denken3-drill」フォルダに置き、もう 1 台の記録もそろえ、共有用ファイルも更新します。' : ''}</p>
-      <details id="today">
-        <summary>日付で出す（今日 ${localDay(Date.now())} の0時から、${todayHistory().length} 件）</summary>
-        <p>今日の0時からの分を「denken3-today-日付.json」で出します（前回の時刻は変わりません）。</p>
-        <div class="row">
-          <button class="btn" data-act="export-today">${I.download}今日の分を書き出す</button>
-          ${typeof driveSaveToday === 'function' ? `<button class="btn" data-act="drive-today">${I.upload}今日の分を Drive に保存</button>` : ''}
-        </div>
+      ${main}
+      ${drv ? driveStatusHTML('since') : ''}
+      <details class="more" id="since-more">
+        <summary>ほかの出し方・始まりの時刻</summary>
+        ${others ? `<div class="row">${others}</div>` : ''}
+        <label class="since-from">ここから <input type="datetime-local" data-act="since-from" value="${inputStamp(from)}"></label>
+        <p class="fine left">${note}送ると、次はその時刻からになります。前の分も入れたいときは「ここから」の時刻を戻してください。${prev ? ` <button class="linkbtn" data-act="since-prev">前回の始まり（${shortStamp(prev)}）に戻す</button>` : ''}</p>
+        <p class="fine left">前回書き出したあとに解いた分だけを、日付ではなく時刻で切って出します（夜中に日付をまたいでも欠けません）。中身は問題番号・選んだ符号・正誤・時刻だけ。ファイル名は「denken3-new-始まり_終わり.json」です。</p>
+        <details id="today">
+          <summary>日付で出す（今日 ${localDay(Date.now())} の0時から、${todayHistory().length} 件）</summary>
+          <p>今日の0時からの分を「denken3-today-日付.json」で出します（前回の時刻は変わりません）。</p>
+          <div class="row">
+            <button class="btn" data-act="export-today">${I.download}今日の分を書き出す</button>
+            ${typeof driveSaveToday === 'function' ? `<button class="btn" data-act="drive-today" data-area="since">${I.upload}今日の分を Drive に保存</button>` : ''}
+          </div>
+        </details>
       </details>
     </section>`;
+}
+// Drive の作業中・失敗の知らせを、押したボタンの近くに出す（v1.27.0）。drive.js がないときは空。
+function driveStatusHTML(area) {
+  return `<div data-slot="drive-status" data-area="${area}">${typeof driveStatusInner === 'function' ? driveStatusInner(area) : ''}</div>`;
 }
 function bindSince() {
   const inp = $('[data-act="since-from"]');
@@ -1969,7 +1996,7 @@ function bindSince() {
   $('[data-act="export-since"]')?.addEventListener('click', () => exportSince(false));
   $('[data-act="share-since"]')?.addEventListener('click', () => exportSince(true));
   $('[data-act="drive-since"]')?.addEventListener('click', () => {
-    if (typeof driveRun === 'function') driveRun('新しい解答を Drive に保存しています…', driveSaveSince);
+    if (typeof driveRun === 'function') driveRun('新しい解答を Drive に送っています…', driveSaveSince, 'since');
   });
 }
 async function exportSince(share) {
@@ -2050,6 +2077,7 @@ document.addEventListener('click', (e) => {
   if (act === 'bm') { e.preventDefault(); toggleBookmark(el.dataset.id); }
   else if (act === 'zoom') { if (!el.closest('.choice')) openZoom(el); }
   else if (act === 'prev') { prevQuestion(); }
+  else if (act === 'to-calc') { if (typeof calcStart === 'function') calcStart(el.dataset.id, false, el.dataset.q); }
   else if (act === 'csubject') {
     store.d.ui.cardSubject = el.dataset.v; store.save(); render();
   } else if (act === 'mode') {

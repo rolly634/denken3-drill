@@ -591,3 +591,18 @@ details summary { cursor: pointer; font-size: 14px; color: var(--accent); margin
 .since-from { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; font-size: 15px; }
 .since-from input { flex: 1; min-width: 0; min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); font-size: 16px; }
 .linkbtn { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font-size: inherit; }
+
+/* 設定の整理（v1.27.0）：ふだん押すのは各欄の大きいボタン 1 つ、ほかは折りたたみの中 */
+.section h3 { margin: 16px 0 4px; font-size: 14px; }
+.section .fine.left, .fine.left { text-align: left; margin: 8px 0 12px; }
+.section details.more { margin-top: 4px; }
+.section details.more > summary, details.section.fold > summary { min-height: 40px; display: flex; align-items: center; }
+details.section.fold > summary { margin: 0; flex-wrap: wrap; gap: 2px 10px; color: var(--ink); font-size: 15px; }
+details.section.fold > summary small { color: var(--ink-3); font-size: 12px; font-weight: 400; }
+details.section.fold[open] > summary { margin-bottom: 10px; }
+.drive-import { margin-top: 10px; }
+/* 問題画面から途中式へ（v1.27.0） */
+.to-calc { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 4px; }
+.to-calc > span { font-size: 13px; color: var(--ink-3); }
+.to-calc .btn { min-height: 40px; padding: 0 14px; font-size: 14px; }
+.to-calc .btn small { font-weight: 400; color: var(--ink-3); margin-left: 2px; }
