@@ -42,12 +42,18 @@ class Page:
         self.ctx.route("https://accounts.google.com/**", lambda r: r.fulfill(body="", content_type="text/javascript"))
         self.pg = self.ctx.new_page()
         self.errors = []
+        self.opened = False
         self.pg.on("pageerror", lambda e: self.errors.append(str(e)))
         self.pg.on("dialog", lambda d: d.accept())
 
     def open(self, hash="#/"):
+        before = self.pg.evaluate("()=>location.href") if self.opened else None
         self.pg.goto(U + hash)
         self.pg.wait_for_function("()=>typeof store!=='undefined' && !!store.d")
+        if before == U + hash:
+            # 今と同じ画面への goto はページを読み直さない（hashchange も起きない）ので、描き直して今の記録を映す
+            self.pg.evaluate("()=>render()")
+        self.opened = True
         self.pg.wait_for_timeout(150)
 
     def js(self, expr, arg=None):
@@ -140,7 +146,7 @@ def backup_export_and_restore(P):
     P.js("()=>{ store.d.progress['t-q1']={n:1,ok:0,streak:0,weak:true}; store.save(); }")
     P.open("#/settings")
     with P.pg.expect_download() as dl:
-        P.pg.click('[data-act="export"]')
+        P.click_in('[data-act="export"]')  # v1.27.0 から「バックアップ」の折りたたみの中
     path = dl.value.path()
     bk = json.load(open(path))
     assert bk["format"] == "denken3-drill/backup-v1" and len(bk["data"]["questions"]) == 4
@@ -471,7 +477,8 @@ def since_cut_across_midnight(P):
     P.click_in('[data-act="since-prev"]'); P.pg.wait_for_timeout(100)
     assert "2件" in P.pg.inner_text('[data-slot="since-n"]')
     # Drive に保存：名前に範囲、scope since、前回の時刻が進む
-    P.js("()=>{ store.d.history.push({id:'t-q3', at:Date.now()-1000, ok:true, picks:[2], results:[true], mode:'list', subject:'電力'}); store.save(); }")
+    # 書き出した時刻より後に解いた 1 件（前は Date.now()-1000 で、書き出しから 1 秒たたないうちだと前回より前になっていた）
+    P.js("()=>{ store.d.history.push({id:'t-q3', at:Math.max(Date.now(), store.d.ui.cutAt + 1), ok:true, picks:[2], results:[true], mode:'list', subject:'電力'}); store.save(); }")
     P.js("()=>store.flush()")
     P.reload()  # 手で戻した時刻（保存しない）を消す
     P.open("#/settings")
