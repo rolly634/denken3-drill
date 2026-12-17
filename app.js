@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.27.0';
+const APP_VERSION = '1.28.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -563,6 +563,8 @@ function installHTML() {
 /* ---------- 問題一覧の検索 ----------
    番号（T005、T5 でも）・出典（「理論 1」は教材の「理論 □1」に当たる）・id がぴったり合う問題があればそれだけを出す。
    無ければ番号・出典・id・単元・問題文に含む問題を出す。科目・種類の切り替えとは関係なく全問から探す。
+   数字だけ（289、0289、5 など）のときは、番号の数字がぴったり合う問題（T289・E289…）を科目の順で先頭に並べ、
+   そのあとに数字を含むほかの問題を今までどおり続ける（v1.28.0）。結果の配列の top は先頭に並べた件数。
    探している言葉は画面を離れても覚えておく（問題を解いて一覧に戻っても結果が残る）。保存はしない */
 let listQuery = '';
 const searchKeyCache = new WeakMap();
@@ -576,21 +578,31 @@ function searchKeys(q) {
   }
   return k;
 }
+const noNum = (q) => { const m = String(q.no || '').match(/^[TEML](\d{3})$/); return m ? Number(m[1]) : null; };
 function searchQ(query) {
   let k = normKey(query);
   if (!k) return null;
-  const m = k.match(/^([TEML])(\d{1,3})$/);
+  const m = k.match(/^([TEML])0*(\d{1,3})$/);
   if (m) k = m[1] + m[2].padStart(3, '0');
   const all = allQ();
+  if (/^\d+$/.test(k)) {
+    const n = Number(k);
+    const top = n >= 1 && n <= 999 ? all.filter((q) => noNum(q) === n) : [];
+    const seen = new Set(top.map((q) => q.id));
+    const exact = all.filter((q) => !seen.has(q.id) && searchKeys(q).exact.includes(k));
+    exact.forEach((q) => seen.add(q.id));
+    const rest = all.filter((q) => !seen.has(q.id) && searchKeys(q).any.includes(k));
+    return Object.assign([...top, ...exact, ...rest], { top: top.length, num: n });
+  }
   const exact = all.filter((q) => searchKeys(q).exact.includes(k));
-  return exact.length ? exact : all.filter((q) => searchKeys(q).any.includes(k));
+  return Object.assign(exact.length ? exact : all.filter((q) => searchKeys(q).any.includes(k)), { top: 0 });
 }
 
 function viewList() {
   /* 見出しと検索欄はひとまとめにして、スクロールしても上に出しておく */
   app().innerHTML = `<div class="listhead">${topbar('問題一覧', '<span id="listcount"></span>')}
     <div class="qsearch"><input type="search" data-act="qsearch" enterkeyhint="go" autocomplete="off"
-      placeholder="番号・出典で探す（T005、理論1）" aria-label="番号・出典で探す" value="${esc(listQuery)}"></div></div>
+      placeholder="番号・出典で探す（289、T005、理論1）" aria-label="番号・出典で探す" value="${esc(listQuery)}"></div></div>
     <div id="listbody"></div>`;
   const box = $('[data-act="qsearch"]');
   let timer = null;
@@ -604,7 +616,8 @@ function viewList() {
     e.preventDefault();
     clearTimeout(timer); listQuery = box.value;
     const hits = searchQ(listQuery);
-    if (hits && hits.length === 1) { box.blur(); startSession('list', [hits[0].id], 0); return; }
+    // 1 件だけ、または番号がぴったり合う問題が 1 つだけなら、それをすぐ開く
+    if (hits && (hits.length === 1 || hits.top === 1)) { box.blur(); startSession('list', [hits[0].id], 0); return; }
     listBody(); box.blur();
   });
   listBody();
@@ -616,9 +629,18 @@ function listBody() {
   const sub = $('#listcount');
   if (hits) {
     if (sub) sub.textContent = `${hits.length}件`;
+    const top = hits.top || 0;
+    const lead = hits.length === 1 ? 'この問題を開けます（Enter でもすぐ開く）。'
+      : top === 1 ? `番号が ${hits.num} の問題を先頭に出しています（Enter ですぐ開く）。ほかに数字を含む問題も続きます。`
+      : top ? `番号が ${hits.num} の問題 ${top}件を先頭に、ほかに数字を含む問題も続けて出しています。タップした問題から、この並び順で出題します。`
+      : `${hits.length}件見つかりました。タップした問題から、この並び順で出題します。`;
+    // 番号が合う問題は見出しを分けて先頭に置く（あとに続く問題の単元の見出しと混ざらないように）
+    const rows = top && hits.length > top
+      ? `<h2 class="group-h" data-top="1">番号が ${hits.num} の問題</h2>${rowsHTML(hits.slice(0, top), { grouped: false })}${rowsHTML(hits.slice(top))}`
+      : rowsHTML(hits);
     body.innerHTML = hits.length
-      ? `<p class="lead">${hits.length === 1 ? 'この問題を開けます（Enter でもすぐ開く）。' : `${hits.length}件見つかりました。タップした問題から、この並び順で出題します。`}</p>${rowsHTML(hits)}`
-      : '<div class="empty">見つかりません。番号（T005）や出典（理論 1）で探せます。</div>';
+      ? `<p class="lead">${lead}</p>${rows}`
+      : '<div class="empty">見つかりません。番号（T005、数字だけでも）や出典（理論 1）で探せます。</div>';
     const ids = hits.map((q) => q.id);
     bindRows((id) => startSession('list', ids, Math.max(0, ids.indexOf(id))), body);
     return;

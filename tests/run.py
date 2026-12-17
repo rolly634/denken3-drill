@@ -990,6 +990,7 @@ def list_search(P):
         P.pg.fill('[data-act="qsearch"]', text); P.pg.wait_for_timeout(300)
     search("t905"); assert rows() == ["s-q1"], rows()
     search("T5"); assert rows() == [], rows()          # T5 は T005 として探す
+    search("T0905"); assert rows() == ["s-q1"], rows()  # 頭の 0 は落として探す
     search("理論9"); assert rows() == ["s-q2"], rows()   # ぴったり合うものがあればそれだけ
     search("理論 9"); assert rows() == ["s-q2"], rows()
     search("ﾌﾗﾝｼｽ"); assert rows() == ["s-q4"], rows()   # 問題文にも当たる（半角カナも）
@@ -1014,6 +1015,41 @@ def list_search(P):
     top = P.js("()=>[window.scrollY, document.querySelector('[data-act=qsearch]').getBoundingClientRect().top, getComputedStyle(document.querySelector('.listhead')).backgroundColor]")
     assert top[0] > 1000 and 0 <= top[1] < 120, top
     assert not top[2].startswith("rgba(") and top[2] != "transparent", top
+
+
+@test
+def list_search_number(P):
+    # 数字だけなら、番号の数字がぴったり合う過去問を科目の順で先頭に。ほかに数字を含む問題はその下に今までの順で続く
+    def q(i, subject, **kw):
+        base = {"id": f"n-q{i}", "subject": subject, "unit": "番号テスト", "source": f"番号テスト {i}", "order": i,
+                "text": f"番号テスト {i} の答えは{{{{1}}}}。", "blanks": [{"label": "1", "choices": ["あ", "い"], "answer": 0}], "explanation": ""}
+        base.update(kw); return base
+    qs = [q(1, "理論", no="T928", source="R3 問28", text="828 V を加えた{{1}}"),   # 数字を含むだけ（番号は合わない）
+          q(2, "理論", no="T289", source="R5上 問9"),
+          q(3, "電力", no="E289", source="R7下 問5"),
+          q(4, "電力", no="E928", source="H30 問289"),                              # 出典に 289 を含むだけ
+          q(5, "理論", no="T005", source="R6上 問5")]
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "番号テスト", "questions": qs}, ensure_ascii=False))
+    P.open("#/list")
+    rows = lambda: P.js("()=>[...document.querySelectorAll('#listbody .qrow')].map((e)=>e.dataset.id)")
+    def search(text):
+        P.pg.fill('[data-act="qsearch"]', text); P.pg.wait_for_timeout(300)
+    search("289"); r = rows()
+    assert r[:2] == ["n-q2", "n-q3"] and "n-q4" in r[2:], r   # 理論 T289・電力 E289 が上、出典に 289 を含む E928 はその下
+    assert P.pg.locator('#listbody .group-h[data-top]').count() == 1
+    assert "289" in P.pg.inner_text('#listbody .group-h[data-top]')
+    search("０２８９"); assert rows()[:2] == ["n-q2", "n-q3"], rows()   # 全角・頭の 0 でも同じ
+    search("928"); assert rows()[:2] == ["n-q1", "n-q4"], rows()
+    search("5"); assert rows()[0] == "n-q5", rows()                     # 1 桁は T005 に当たる
+    search("T289"); assert rows() == ["n-q2"], rows()                   # 科目の字つきは今までどおりその問題だけ
+    search("番号テスト"); assert len(rows()) == 5 and P.pg.locator('#listbody .group-h[data-top]').count() == 0
+    # 番号が合う問題が 1 つなら、ほかに数字を含む問題があっても Enter でそれを開く
+    P.pg.fill('[data-act="qsearch"]', "5"); P.pg.press('[data-act="qsearch"]', "Enter"); P.pg.wait_for_timeout(300)
+    assert P.js("()=>[location.hash, store.d.session.queue]") == ["#/play", ["n-q5"]]
+    # 2 つ合うときは開かずに一覧のまま
+    P.open("#/list")
+    P.pg.fill('[data-act="qsearch"]', "289"); P.pg.press('[data-act="qsearch"]', "Enter"); P.pg.wait_for_timeout(300)
+    assert P.js("()=>location.hash") == "#/list"
 
 
 @test
