@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.29.0';
+const APP_VERSION = '1.30.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -21,6 +21,7 @@ const I = {
   resume: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.5v13l10-6.5z"/></svg>',
   target: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>',
   star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>',
+  order: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6h10M10 12h10M10 18h10M4 5l1.5-1v5M3.5 13.5c0-1 .8-1.5 1.5-1.5s1.5.5 1.5 1.3c0 1.2-3 2.2-3 3.7h3"/></svg>',
   shuffle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h4v4M4 20l16-16M20 16v4h-4M15 15l5 5M4 4l5 5"/></svg>',
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   next: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
@@ -480,14 +481,15 @@ function rowsHTML(list, { grouped = true } = {}) {
 }
 
 /* ---------------- sessions ---------------- */
-const MODE_TITLE = { list: '問題一覧', weak: '苦手克服', redo: '出し直し', bookmark: 'ブックマーク', random: 'ランダム演習' };
+const MODE_TITLE = { list: '問題一覧', weak: '苦手克服', redo: '出し直し', bookmark: 'ブックマーク', random: 'ランダム演習', order: '出題リスト' };
 
-function startSession(mode, ids, pos = 0, subject = 'all', kind = 'all') {
+function startSession(mode, ids, pos = 0, subject = 'all', kind = 'all', extra = null) {
   if (!ids.length) { toast('出題できる問題がありません'); return; }
   store.d.session = {
     mode, subject, kind, title: MODE_TITLE[mode] || '演習',
     queue: ids, pos, endless: mode === 'random', cur: null,
     stats: { n: 0, ok: 0 }, startedAt: Date.now(),
+    ...(extra || {}),
   };
   store.save();
   go('#/play');
@@ -540,6 +542,8 @@ function viewHome() {
         <span class="ic">${I.resume}</span><span class="tx"><b>続きから</b><span>${resumeSub}</span></span></a>
       <a class="menu-item calc" href="#/calc">
         <span class="ic">${I.calc}</span><span class="tx"><b>計算練習</b><span>${typeof calcHomeSub === 'function' ? calcHomeSub() : '数字が毎回変わる計算問題'}</span></span></a>
+      <a class="menu-item" href="#/order" aria-disabled="${!qs.length}">
+        <span class="ic">${I.order}</span><span class="tx"><b>出題リスト</b><span>${store.d.ui.orderText ? `前回：${esc(orderSummary(store.d.ui.orderText))}` : 'かおりの番号の並び（T064 T082 …）を貼って、その順に解く'}</span></span></a>
       <a class="menu-item" href="#/list" aria-disabled="${!qs.length}">
         <span class="ic">${I.list}</span><span class="tx"><b>問題一覧</b><span>科目・単元ごとに選んで解く</span></span>
         <span class="badge">${qs.length}</span></a>
@@ -714,6 +718,117 @@ function viewRandom() {
     ${chipsHTML(all, sub)}
     <button class="btn primary block" data-act="start" ${n ? '' : 'disabled'}>${I.shuffle}${scope}（${n}問）で始める</button>`;
   $('[data-act="start"]').addEventListener('click', () => startSession('random', randomQueue(sub, undefined, kd), 0, sub, kd));
+}
+
+/* ---------------- 出題リスト（v1.30.0） ----------------
+   かおり（教える役の Claude）が出す番号の並び「T064 T082 T046 T262」を貼ると、その順に 1 問ずつ出す。
+   番号は過去問の通し番号（理論 T・電力 E・機械 M・法規 L ＋ 3 桁。T64 も T064 と読む）。
+   番号のないドリルは問題の id（gal-… など）をそのまま書けば同じように出せる。
+   区切りは空白・改行・カンマ・読点・矢印など何でもよく、「T064（R5上 問3）」のような書き添えは読みとばす。
+   見つからない番号はとばして、何をとばしたかを出す。
+   リンク：#/order?q=T064,T082,T046 で開くと、その並びですぐ始まる。 */
+const ORDER_SPLIT = /[\s,、，;；・\/|()（）[\]［］「」『』【】<>＜＞→⇒➡+＋]+/;
+function orderIndex() {
+  const byNo = new Map(); const byId = new Map();
+  allQ().forEach((q) => {
+    if (q.no) { const k = normKey(q.no); if (!byNo.has(k)) byNo.set(k, q.id); }
+    byId.set(normKey(q.id), q.id);
+  });
+  return { byNo, byId };
+}
+// テキスト → { ids: 出題順の id, items: [{ tok, id }], missing: [見つからない番号] }
+function parseOrder(text) {
+  const { byNo, byId } = orderIndex();
+  const items = []; const missing = [];
+  const pushNo = (L, d) => {
+    const key = L + String(Number(d)).padStart(3, '0');
+    const id = byNo.get(key);
+    if (id) items.push({ tok: key, id }); else missing.push(key);
+  };
+  String(text || '').normalize('NFKC').split(ORDER_SPLIT).forEach((raw) => {
+    const t = normKey(raw).replace(/[:：.．!！?？*＊#＃。]+/g, '');
+    if (!t) return;
+    const m = t.match(/^([TEML])0*(\d{1,3})$/);
+    if (m) { pushNo(m[1], m[2]); return; }
+    if (byId.has(t)) { items.push({ tok: raw.trim(), id: byId.get(t) }); return; }
+    if (byNo.has(t)) { items.push({ tok: raw.trim(), id: byNo.get(t) }); return; }
+    if (/^\d+$/.test(t)) return; // 「1.」「2)」のような箇条書きの番号
+    const inner = [...t.matchAll(/(?:^|[^A-Z])([TEML])(\d{1,3})(?!\d)/g)];
+    if (inner.length) { inner.forEach((x) => pushNo(x[1], x[2])); return; }
+    if (/^[A-Z0-9]+(?:-[A-Z0-9]+)+$/.test(t)) missing.push(raw.trim()); // id の形なのに無い
+    // それ以外（R5上・問3 などの書き添え）は読みとばす
+  });
+  return { ids: items.map((x) => x.id), items, missing };
+}
+function orderSummary(text) {
+  const r = parseOrder(text);
+  if (!r.items.length) return '問題が見つかりません';
+  const head = r.items.slice(0, 4).map((x) => x.tok).join(' ');
+  return `${head}${r.items.length > 4 ? ' …' : ''}（${r.items.length}問）`;
+}
+function orderQueryText() {
+  const h = location.hash; const i = h.indexOf('?');
+  if (i < 0) return null;
+  const qs = h.slice(i + 1);
+  const sp = new URLSearchParams(qs);
+  const v = sp.get('q') ?? sp.get('list') ?? sp.get('order');
+  if (v != null) return v;
+  try { return decodeURIComponent(qs.replace(/\+/g, ' ')); } catch (e) { return qs; }
+}
+function orderLink(ids) {
+  const toks = ids.map((id) => { const q = store.d.questions[id]; return q && q.no ? q.no : id; });
+  return `${location.origin}${location.pathname}#/order?q=${toks.map(encodeURIComponent).join(',')}`;
+}
+function missingText(missing) { return `見つからない番号をとばしました：${missing.slice(0, 8).join(' ')}${missing.length > 8 ? ` ほか${missing.length - 8}件` : ''}`; }
+function startOrder(text) {
+  const r = parseOrder(text);
+  store.d.ui.orderText = String(text || '').slice(0, 4000);
+  store.save();
+  if (!r.ids.length) { toast(r.missing.length ? `${missingText(r.missing)}。出せる問題がありません` : '番号が見つかりません（T064 のように書いてください）', 5000); return false; }
+  startSession('order', r.ids, 0, 'all', 'all', r.missing.length ? { missing: r.missing.slice(0, 50) } : null);
+  if (r.missing.length) toast(missingText(r.missing), 5000);
+  return true;
+}
+function viewOrder() {
+  const fromLink = orderQueryText();
+  if (fromLink != null) {
+    // リンクで開いたとき：アドレスから並びを外して（戻るで始まり直さないように）、すぐ始める
+    try { history.replaceState(null, '', '#/order'); } catch (e) { /* noop */ }
+    if (startOrder(fromLink)) return;
+  }
+  const text = store.d.ui.orderText || '';
+  app().innerHTML = `${topbar('出題リスト')}
+    <p class="lead">かおりが出す番号の並びを貼ると、その順に 1 問ずつ出します。解き終わると次へ進みます。</p>
+    <textarea class="ordertext" data-act="otext" rows="4" autocomplete="off" spellcheck="false"
+      placeholder="例：T064 T082 T046 T262" aria-label="番号の並び">${esc(text)}</textarea>
+    <div id="opreview"></div>
+    <button class="btn primary block" data-act="ostart">${I.resume}この順で解く</button>
+    <div style="height:8px"></div>
+    <button class="btn block" data-act="olink">${I.list}この並びのリンクをコピー</button>
+    <p class="lead small">番号は 理論 T・電力 E・機械 M・法規 L ＋ 数字（T64 も T064 と同じ）。区切りは空白・改行・カンマどれでも。「T064（R5上 問3）」のような書き添えは読みとばします。</p>`;
+  const box = $('[data-act="otext"]');
+  const preview = () => {
+    const r = parseOrder(box.value);
+    const el = $('#opreview');
+    if (!box.value.trim()) { el.innerHTML = ''; return r; }
+    el.innerHTML = `<p class="lead">${r.items.length ? `${r.items.length}問：${esc(r.items.map((x) => x.tok).join(' → '))}` : '問題が見つかりません'}</p>
+      ${r.missing.length ? `<p class="lead warn">見つからない番号（とばします）：${esc(r.missing.join(' '))}</p>` : ''}`;
+    $('[data-act="ostart"]').disabled = !r.ids.length;
+    $('[data-act="olink"]').disabled = !r.ids.length;
+    return r;
+  };
+  let timer = null;
+  box.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { store.d.ui.orderText = box.value.slice(0, 4000); store.save(); preview(); }, 150); });
+  preview();
+  if (!box.value.trim()) { $('[data-act="ostart"]').disabled = true; $('[data-act="olink"]').disabled = true; }
+  $('[data-act="ostart"]').addEventListener('click', () => startOrder(box.value));
+  $('[data-act="olink"]').addEventListener('click', async () => {
+    const r = parseOrder(box.value);
+    if (!r.ids.length) return;
+    const url = orderLink(r.ids);
+    try { await navigator.clipboard.writeText(url); toast('リンクをコピーしました'); }
+    catch (e) { window.prompt('このリンクをコピーしてください', url); }
+  });
 }
 
 /* 一覧の抜粋の数式は、画面に近づいた行から組む（1000問を超える一覧で全部を一度に組むと数秒かかるため） */
@@ -892,6 +1007,7 @@ function viewPlay() {
       <span>${esc(srcLabel(q))}</span>
       ${isWeak(q.id) ? '<span class="tag weak">苦手</span>' : ''}
     </div>
+    ${s.mode === 'order' && Array.isArray(s.missing) && s.missing.length && !s.count ? `<p class="lead warn order-miss">${esc(missingText(s.missing))}</p>` : ''}
     ${!direct && !c.graded && c.active == null && !c.picks.some((p) => p !== null) ? '<p class="tap-hint">空欄をタップすると選択肢が出ます</p>' : ''}
     <article class="qtext">${textHTML}${figuresHTML(q.figures)}</article>
     ${typeof calcLinkHTML === 'function' ? calcLinkHTML(q) : ''}
@@ -1216,7 +1332,8 @@ function grade(q) {
   // 回答履歴：順序と選んだ選択肢まで残す（前は正解→今は誤答、の抽出用）
   if (!Array.isArray(store.d.history)) store.d.history = [];
   // no（過去問の番号）と qh（問題の指紋）も残す。パックが入れ替わっても、どの問題を解いた記録か後で確かめられるように
-  store.d.history.push({ id: q.id, ...(q.no ? { no: q.no } : {}), qh: questionHash(q), at: p.at, ok, picks: c.picks.slice(), results: c.results.slice(), mode: s.mode, subject: q.subject, device: deviceId() });
+  // orders は画面に出した選択肢の並び（空欄ごとに、画面のア・イ・ウ…の位置に来た元の選択肢番号、0 始まり。v1.30.0）
+  store.d.history.push({ id: q.id, ...(q.no ? { no: q.no } : {}), qh: questionHash(q), at: p.at, ok, picks: c.picks.slice(), results: c.results.slice(), ...(validOrders(c.orders, q) ? { orders: c.orders.map((o) => o.slice()) } : {}), mode: s.mode, subject: q.subject, device: deviceId() });
   s.stats.n += 1;
   if (ok) s.stats.ok += 1;
   c.graded = true;
@@ -1866,6 +1983,20 @@ function deviceId() {
   }
   return d;
 }
+/* 選択肢の表示順（v1.30.0）
+   orders：空欄ごとに、画面のア・イ・ウ…の順に並んだ元の選択肢番号（0 始まり）。例 [[2,0,4,1,3]] は ア＝(3)、イ＝(1)…
+   書き出しには読みやすい形も足す：shown（例 ["ア(3) イ(1) ウ(5) エ(2) オ(4)"]）と pickedAs（選んだ画面のラベル、例 ["ウ"]） */
+const isOrders = (o) => Array.isArray(o) && o.length > 0 && o.every((x) => Array.isArray(x) && x.length > 0 && x.length <= 20 && x.every((i) => Number.isInteger(i) && i >= 0 && i < 20));
+function validOrders(o, q) { return isOrders(o) && o.length === q.blanks.length && o.every((x, bi) => x.length === q.blanks[bi].choices.length); }
+function shownFields(h) {
+  if (!isOrders(h.orders)) return {};
+  const picks = Array.isArray(h.picks) ? h.picks : [];
+  return {
+    orders: h.orders.map((o) => o.slice()),
+    shown: h.orders.map((o) => o.map((ci, pos) => `${KANA[pos] || String(pos + 1)}${origMark(h.subject, ci)}`).join(' ')),
+    pickedAs: h.orders.map((o, bi) => { const pos = Number.isInteger(picks[bi]) ? o.indexOf(picks[bi]) : -1; return pos >= 0 ? (KANA[pos] || String(pos + 1)) : null; }),
+  };
+}
 function answersOnly(list) {
   const device = deviceId();
   return list.map((h) => ({
@@ -1878,6 +2009,7 @@ function answersOnly(list) {
     marks: (Array.isArray(h.picks) ? h.picks : []).map((i) => (Number.isInteger(i) ? origMark(h.subject, i) : null)),
     results: Array.isArray(h.results) ? h.results.slice() : [],
     ...(h.unsure ? { unsure: true } : {}), // 正解したが自信なし（△、v1.29.0）。ふつうの解答には付けない
+    ...shownFields(h), // 画面に出した選択肢の並び（v1.30.0）。v1.29.0 までの解答には無い
     mode: h.mode, subject: h.subject, device: h.device || device, // 別の端末から取り込んだ解答はその端末の印のまま
   }));
 }
@@ -1908,6 +2040,7 @@ function applyImported(remote) {
       picks: Array.isArray(h.picks) ? h.picks.slice() : [],
       results: Array.isArray(h.results) ? h.results.slice() : [],
       ...(h.unsure && h.ok ? { unsure: true } : {}),
+      ...(isOrders(h.orders) ? { orders: h.orders.map((o) => o.slice()) } : {}),
       mode: h.mode, subject: h.subject, device: h.device || '', got,
     });
   });
@@ -2161,6 +2294,7 @@ const routes = {
   weak: () => viewCollection('weak'),
   bookmarks: () => viewCollection('bookmark'),
   random: viewRandom,
+  order: viewOrder,
   play: viewPlay,
   resume: () => { if (store.d.session) go('#/play'); else go('#/'); },
   done: viewDone,

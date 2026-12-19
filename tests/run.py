@@ -322,6 +322,95 @@ def unsure_mark_and_redo(P):
     assert P.js("()=>redoQ().map((q)=>q.id)") == ["u-q2", "u-q3"]
 
 
+@test
+def order_list_and_link(P):
+    # 出題リスト（v1.30.0）：かおりの番号の並びを貼ると、その順に 1 問ずつ出す。リンクでも同じ並びで始まる
+    def q(i, no, subject="理論", **kw):
+        base = {"id": f"o-q{i}", "subject": subject, "unit": "リストテスト", "source": f"R5上 問{i}", "order": i,
+                "text": f"リストテスト {i} の答えは{{{{1}}}}。", "blanks": [{"label": "1", "choices": ["あ", "い", "う"], "answer": 0}], "explanation": ""}
+        if no: base["no"] = no
+        base.update(kw); return base
+    qs = [q(1, "T064"), q(2, "T082"), q(3, "T046"), q(4, "E262", subject="電力"), q(5, None, id="gal-ri-005", source="理論 □5", unit="ドリル")]
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "リストテスト", "questions": qs}, ensure_ascii=False))
+    P.js("()=>{ store.d.ui.mode='output'; store.save(); }")
+    # 読み方：区切り・書き添え・頭の 0 なし・全角・ドリルの id・見つからない番号
+    r = P.js("()=>parseOrder('1. T064（R5上 問3）\\n2) t82, Ｔ０４６ → E262、gal-ri-005・T999 M001')")
+    assert r["ids"] == ["o-q1", "o-q2", "o-q3", "o-q4", "gal-ri-005"], r
+    assert r["missing"] == ["T999", "M001"], r
+    # 画面：ホーム → 出題リスト → 貼る → この順で解く
+    P.open("#/")
+    assert "出題リスト" in P.pg.inner_text("#app")
+    P.open("#/order")
+    P.pg.fill('[data-act="otext"]', "T046 T064 T999 E262")
+    P.pg.wait_for_timeout(300)
+    pv = P.pg.inner_text("#opreview")
+    assert "3問" in pv and "T046 → T064 → E262" in pv and "T999" in pv, pv
+    P.pg.click('[data-act="ostart"]'); P.pg.wait_for_timeout(300)
+    s = P.js("()=>[store.d.session.mode, store.d.session.title, store.d.session.queue, store.d.session.missing]")
+    assert s == ["order", "出題リスト", ["o-q3", "o-q1", "o-q4"], ["T999"]], s
+    assert "T999" in P.toast()
+    assert "T999" in P.pg.inner_text("#app")          # 最初の問題の上にも一言
+    assert "1 / 3" in P.pg.inner_text(".topbar")
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[0]; grade(store.d.questions['o-q3']); }"); P.pg.wait_for_timeout(150)
+    P.pg.click('[data-act="next"]'); P.pg.wait_for_timeout(200)
+    assert P.js("()=>store.d.session.cur.id") == "o-q1"
+    assert "T999" not in P.pg.inner_text("#app")      # 2 問目からは出さない
+    assert P.js("()=>store.d.history[store.d.history.length-1].mode") == "order"
+    # 前回の並びを覚えている
+    assert P.js("()=>store.d.ui.orderText") == "T046 T064 T999 E262"
+    # リンク：#/order?q=… で開くとすぐその順で始まり、アドレスから並びは外れる
+    P.open("#/order?q=E262,T82,gal-ri-005"); P.pg.wait_for_timeout(300)
+    s = P.js("()=>[store.d.session.mode, store.d.session.queue, location.hash]")
+    assert s == ["order", ["o-q4", "o-q2", "gal-ri-005"], "#/play"], s
+    # q= なしの書き方・空白区切り（%20）も読める
+    P.open("#/order?T064%20T046"); P.pg.wait_for_timeout(300)
+    assert P.js("()=>store.d.session.queue") == ["o-q1", "o-q3"]
+    # リンクの組み立て：番号があれば番号、なければ id
+    link = P.js("()=>orderLink(['o-q1','gal-ri-005'])")
+    assert link.endswith("#/order?q=T064,gal-ri-005"), link
+    # 出せる問題が無いリンクは始めずに画面を出す
+    P.open("#/order?q=T999"); P.pg.wait_for_timeout(300)
+    assert P.js("()=>location.hash") == "#/order"
+    assert P.pg.input_value('[data-act="otext"]') == "T999"
+    assert P.js("()=>document.querySelector('[data-act=\"ostart\"]').disabled") is True
+
+
+@test
+def choice_order_recorded(P):
+    # 画面に出した選択肢の並びを記録と書き出しに残す（v1.30.0）。v1.29.0 までの記録もそのまま読める
+    P.paste(F.questions_file())
+    P.js("()=>{ store.d.ui.mode='output'; store.save(); }")
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q4"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.orders=[[2,0,1]]; c.picks=[1]; grade(store.d.questions['t-q4']); }")
+    P.pg.wait_for_timeout(150)
+    h = P.js("()=>store.d.history[store.d.history.length-1]")
+    assert h["orders"] == [[2, 0, 1]] and h["picks"] == [1], h
+    # 空欄 2 つの問題
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q2"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.orders=[[1,0],[3,2,1,0]]; c.picks=[1,0]; grade(store.d.questions['t-q2']); }")
+    P.pg.wait_for_timeout(150)
+    # 古い記録（orders なし）を混ぜる
+    P.js("()=>{ store.d.history.unshift({id:'t-q1', at: 1000, ok:true, picks:[0], results:[true], mode:'list', subject:'理論', device:'d0'}); }")
+    out = P.js("()=>answersOnly(store.d.history)")
+    old, one, two = out[0], out[-2], out[-1]
+    assert "orders" not in old and "shown" not in old and "pickedAs" not in old, old
+    assert one["orders"] == [[2, 0, 1]] and one["shown"] == ["ア(3) イ(1) ウ(2)"] and one["pickedAs"] == ["ウ"], one
+    assert one["marks"] == ["(2)"]                     # 元の番号の記録は今までどおり
+    assert two["shown"] == ["ア(2) イ(1)", "ア(4) イ(3) ウ(2) エ(1)"] and two["pickedAs"] == ["ア", "エ"], two
+    # 共有用・今日の分にも乗る
+    day = P.js("()=>todayPayload()")
+    assert day["history"][-1]["shown"] == two["shown"], day["history"][-1]
+    # もう 1 台から届いた解答の並びも残す。おかしな値は捨てる
+    n = P.js("()=>applyImported([{id:'t-q1', at: Date.now()+1000, ok:true, picks:[0], results:[true], orders:[[3,1,0,2]], mode:'order', subject:'理論', device:'dX'}, {id:'t-q3', at: Date.now()+2000, ok:false, picks:[1], results:[false], orders:[['x']], mode:'list', subject:'電力', device:'dX'}])")
+    assert n == 2
+    got = P.js("()=>store.d.history.slice(-2).map((h)=>h.orders||null)")
+    assert got == [[[3, 1, 0, 2]], None], got
+    # 空欄の数・選択肢の数が合わない並びは記録しない
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    P.js("()=>{ const c=store.d.session.cur; c.orders=[[0,1]]; c.picks=[0]; grade(store.d.questions['t-q1']); }")
+    assert "orders" not in P.js("()=>store.d.history[store.d.history.length-1]")
+
+
 # ---------------- 計算練習 ----------------
 @test
 def calc_eval_cases(P):
@@ -1244,7 +1333,7 @@ def question_to_calc(P):
 @test
 def all_screens_render(P):
     P.paste(F.pack_file())
-    for h in ["#/", "#/list", "#/weak", "#/bookmarks", "#/random", "#/cards", "#/calc", "#/settings"]:
+    for h in ["#/", "#/list", "#/order", "#/weak", "#/bookmarks", "#/random", "#/cards", "#/calc", "#/settings"]:
         P.open(h)
         assert P.pg.inner_text("#app").strip(), h
 
