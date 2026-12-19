@@ -253,6 +253,74 @@ def choice_labels_follow_shuffle(P):
     got = P.js("""()=>relabelRefs('(1)〜(3) は逆', {subject:'理論', blanks:[{choices:['a','b','c','d','e'], answer:0}]}, [2,4,0,3,1])""")
     assert got.replace("\ue000", "").replace("\ue001", "") == "ア・ウ・オ は逆", got
 
+    # 別の問題（ほかの回）を指す文の番号は置き換えない（v1.29.0）。同じ文の外は今までどおり
+    q = "{subject:'理論', source:'T190（R4下 問10）', blanks:[{choices:['a','b','c','d','e'], answer:4}]}"
+    got = P.js("(q)=>relabelRefs('よって (5)。\\n（R7 上期・R6 上期は $C=2$ F で波形 (3) が正解だった。比べてみてね）', eval('('+q+')'), [4,3,2,1,0])", q)
+    assert got.replace("\ue000", "").replace("\ue001", "") == "よって ア。\n（R7 上期・R6 上期は $C=2$ F で波形 (3) が正解だった。比べてみてね）", got
+    got = P.js("(q)=>relabelRefs('R4 下期のこの問題は (2) が正解。前問の (1) とは逆。抵抗 R2 なら (3)。', eval('('+q+')'), [4,3,2,1,0])", q)
+    assert got.replace("\ue000", "").replace("\ue001", "") == "R4 下期のこの問題は エ が正解。前問の (1) とは逆。抵抗 R2 なら ウ。", got
+
+
+@test
+def unsure_mark_and_redo(P):
+    # 正解のあとに「自信なし △」を付けられる。記録は ok のまま unsure。出し直しは過去問で最後が ✕・△ の問題だけ（v1.29.0）
+    def q(i, **kw):
+        base = {"id": f"u-q{i}", "subject": "理論", "unit": "出し直しテスト", "source": f"R5上 問{i}", "no": f"T00{i}", "order": i,
+                "text": f"出し直しテスト {i} の答えは{{{{1}}}}。", "blanks": [{"label": "1", "choices": ["あ", "い", "う"], "answer": 0}], "explanation": ""}
+        base.update(kw); return base
+    qs = [q(1), q(2), q(3), q(4, no=None, source="理論 □4", unit="ドリル")]
+    for x in qs:
+        if x.get("no") is None: x.pop("no")
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "出し直しテスト", "questions": qs}, ensure_ascii=False))
+    P.js("()=>{ store.d.ui.mode='output'; store.save(); }")
+    def answer(qid, pick):
+        P.open("#/list"); P.pg.click(f'.qrow[data-id="{qid}"]'); P.pg.wait_for_timeout(250)
+        P.js("(a)=>{ const c=store.d.session.cur; c.picks=[a[1]]; grade(store.d.questions[a[0]]); }", [qid, pick]); P.pg.wait_for_timeout(150)
+    answer("u-q1", 1)                               # ✕
+    assert P.pg.locator('[data-act="unsure"]').count() == 0   # 不正解には △ を出さない
+    answer("u-q2", 0)                               # ○ → △ を付ける
+    assert P.pg.locator('[data-act="unsure"]').count() == 1
+    P.pg.click('[data-act="unsure"]'); P.pg.wait_for_timeout(150)
+    p = P.js("()=>store.d.progress['u-q2']")
+    assert p["last"] == "ok" and p["unsure"] is True and p["weak"] is True and p["streak"] == 0, p
+    h = P.js("()=>store.d.history[store.d.history.length-1]")
+    assert h["id"] == "u-q2" and h["ok"] is True and h["unsure"] is True, h
+    assert "自信なし" in P.pg.inner_text("#result") and P.pg.locator('[data-act="unsure"].on').count() == 1
+    P.pg.click('[data-act="unsure"]'); P.pg.wait_for_timeout(150)   # もう一度押すと取り消し
+    p = P.js("()=>store.d.progress['u-q2']")
+    assert p["unsure"] is False and p["weak"] is False and p["streak"] == 1, p
+    assert "unsure" not in P.js("()=>store.d.history[store.d.history.length-1]")
+    P.pg.click('[data-act="unsure"]'); P.pg.wait_for_timeout(150)   # 付け直す
+    answer("u-q3", 0)                               # ○（△なし）
+    answer("u-q4", 1)                               # ドリルの ✕ は出し直しに入らない
+    # 書き出し・同期に unsure が乗る（付けていない解答には出さない）
+    out = P.js("()=>answersOnly(store.d.history)")
+    assert [x.get("unsure") for x in out] == [None, True, None, None], out
+    # 一覧の印は △
+    P.open("#/list")
+    assert P.pg.inner_text('.qrow[data-id="u-q2"] .st') == "△"
+    # 苦手克服 → 出し直し
+    P.open("#/weak")
+    assert P.pg.locator('[data-act="wscope"]').count() == 2
+    P.pg.click('[data-act="wscope"][data-v="redo"]'); P.pg.wait_for_timeout(200)
+    ids = P.js("()=>[...document.querySelectorAll('.qrow')].map((e)=>e.dataset.id)")
+    assert ids == ["u-q1", "u-q2"], ids
+    assert P.js("()=>store.d.ui.weakScope") == "redo"
+    P.pg.click('[data-act="start"]'); P.pg.wait_for_timeout(200)
+    assert P.js("()=>[store.d.session.mode, store.d.session.title, store.d.session.queue]") == ["redo", "出し直し", ["u-q1", "u-q2"]]
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[0]; grade(store.d.questions['u-q1']); }")   # ○ で答えると外れる
+    P.open("#/weak"); P.pg.wait_for_timeout(150)
+    ids = P.js("()=>[...document.querySelectorAll('.qrow')].map((e)=>e.dataset.id)")
+    assert ids == ["u-q2"], ids
+    P.pg.click('[data-act="wscope"][data-v="all"]'); P.pg.wait_for_timeout(150)
+    assert set(P.js("()=>[...document.querySelectorAll('.qrow')].map((e)=>e.dataset.id)")) == {"u-q1", "u-q2", "u-q4"}
+    # もう 1 台から △ の解答が届いたら、その問題も出し直しに入る
+    n = P.js("()=>applyImported([{id:'u-q3', at: Date.now()+1000, ok:true, unsure:true, picks:[0], results:[true], mode:'list', subject:'理論', device:'dX'}])")
+    assert n == 1
+    p = P.js("()=>store.d.progress['u-q3']")
+    assert p["unsure"] is True and p["weak"] is True and p["streak"] == 0, p
+    assert P.js("()=>redoQ().map((q)=>q.id)") == ["u-q2", "u-q3"]
+
 
 # ---------------- 計算練習 ----------------
 @test
