@@ -142,6 +142,7 @@ a { color: var(--accent); }
 .chips { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 12px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
 .chips.kinds { padding-bottom: 4px; }
+.chips.scope { padding-bottom: 4px; }
 .chip {
   flex: none; min-height: 36px; padding: 0 14px; border-radius: 99px; border: 1px solid var(--line);
   background: var(--surface); color: var(--ink-2); font-size: 14px; font-weight: 600;
@@ -172,6 +173,7 @@ li:first-child > .qrow { border-top: 0; }
 .qrow .st { width: 28px; height: 28px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; background: var(--surface-2); color: var(--ink-3); }
 .qrow .st.ok { background: var(--ok-soft); color: var(--ok); }
 .qrow .st.ng { background: var(--ng-soft); color: var(--ng); }
+.qrow .st.unsure { background: var(--slot); color: var(--warn); }
 .qrow .body { flex: 1; min-width: 0; }
 .qrow .src { font-size: 12px; color: var(--ink-3); }
 .qrow .src .weak { color: var(--ng); font-weight: 700; margin-left: 6px; }
@@ -323,6 +325,10 @@ button.slot { font: inherit; font-weight: 700; cursor: pointer; vertical-align: 
 .result.ng .big { color: var(--ng); }
 .result b { display: block; font-size: 18px; }
 .result span { font-size: 13px; color: var(--ink-2); }
+/* 自信なし（△）：正解のあとに付ける（v1.29.0） */
+.btn.unsure { margin-top: 10px; justify-content: flex-start; gap: 10px; color: var(--ink-2); font-weight: 600; }
+.btn.unsure .umk { font-size: 18px; font-weight: 800; color: var(--warn); }
+.btn.unsure.on { background: var(--slot); border-color: var(--warn); color: var(--warn); }
 .explain { margin-top: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 18px 16px; }
 .explain h2 { display: flex; align-items: center; margin: 0 0 6px; font-size: 15px; color: var(--ink-2); }
 .explain .cref { font-weight: 700; padding: 0 1px; }

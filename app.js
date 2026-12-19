@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.28.0';
+const APP_VERSION = '1.29.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -283,6 +283,9 @@ const prog = (id) => store.d.progress[id] || null;
 const isWeak = (id) => !!(store.d.progress[id] && store.d.progress[id].weak);
 const isBm = (id) => store.d.bookmarks.includes(id);
 function weakQ(subject = 'all', kind = 'all') { return allQ(subject, kind).filter((q) => isWeak(q.id)); }
+// 出し直し（v1.29.0）：過去問のうち、最後の記録が ✕ か △（正解したが自信なし）の問題
+const isRedo = (id) => { const p = store.d.progress[id]; return !!p && (p.last === 'ng' || (p.last === 'ok' && !!p.unsure)); };
+function redoQ(subject = 'all') { return allQ(subject, 'past').filter((q) => isRedo(q.id)); }
 function bmQ(subject = 'all', kind = 'all') { return allQ(subject, kind).filter((q) => isBm(q.id)); }
 function subjectsPresent(list) {
   const set = new Set(list.map((q) => q.subject));
@@ -448,6 +451,7 @@ function currentSubject(list) {
 function statusOf(id) {
   const p = prog(id);
   if (!p) return ['', '–'];
+  if (p.last === 'ok' && p.unsure) return ['unsure', '△'];
   return p.last === 'ok' ? ['ok', '○'] : ['ng', '×'];
 }
 function rowsHTML(list, { grouped = true } = {}) {
@@ -476,7 +480,7 @@ function rowsHTML(list, { grouped = true } = {}) {
 }
 
 /* ---------------- sessions ---------------- */
-const MODE_TITLE = { list: '問題一覧', weak: '苦手克服', bookmark: 'ブックマーク', random: 'ランダム演習' };
+const MODE_TITLE = { list: '問題一覧', weak: '苦手克服', redo: '出し直し', bookmark: 'ブックマーク', random: 'ランダム演習' };
 
 function startSession(mode, ids, pos = 0, subject = 'all', kind = 'all') {
   if (!ids.length) { toast('出題できる問題がありません'); return; }
@@ -505,6 +509,7 @@ function viewHome() {
   const answered = qs.filter((q) => prog(q.id));
   const lastOk = answered.filter((q) => prog(q.id).last === 'ok').length;
   const weakN = weakQ().length;
+  const redoN = redoQ().length;
   const bmN = bmQ().length;
   const ck = cardCounts();
   const s = store.d.session;
@@ -539,7 +544,7 @@ function viewHome() {
         <span class="ic">${I.list}</span><span class="tx"><b>問題一覧</b><span>科目・単元ごとに選んで解く</span></span>
         <span class="badge">${qs.length}</span></a>
       <a class="menu-item" href="#/weak" aria-disabled="${!qs.length}">
-        <span class="ic">${I.target}</span><span class="tx"><b>苦手克服</b><span>間違えた問題（${CLEAR_STREAK}回連続正解で卒業）</span></span>
+        <span class="ic">${I.target}</span><span class="tx"><b>苦手克服</b><span>間違えた問題（${CLEAR_STREAK}回連続正解で卒業）${redoN ? `・出し直し ${redoN}問` : ''}</span></span>
         <span class="badge ${weakN ? 'ng' : ''}">${weakN}</span></a>
       <a class="menu-item" href="#/bookmarks" aria-disabled="${!qs.length}">
         <span class="ic">${I.star}</span><span class="tx"><b>ブックマーク</b><span>あとで見返したい問題</span></span>
@@ -663,18 +668,29 @@ function listBody() {
 
 function viewCollection(kind) {
   const isWeakView = kind === 'weak';
-  const every = isWeakView ? weakQ() : bmQ();
-  const kd = currentKind(every);
+  // 苦手克服の中の「出し直し」：過去問で最後が ✕・△ の問題だけ（v1.29.0）。最後に選んだほうを覚える（ui.weakScope）
+  const redoN = isWeakView ? redoQ().length : 0;
+  const redo = isWeakView && store.d.ui.weakScope === 'redo';
+  const every = redo ? redoQ() : isWeakView ? weakQ() : bmQ();
+  const kd = redo ? 'past' : currentKind(every);
   const base = byKind(every, kd);
   const sub = currentSubject(base);
-  const list = isWeakView ? weakQ(sub, kd) : bmQ(sub, kd);
-  const title = isWeakView ? '苦手克服' : 'ブックマーク';
-  const mode = isWeakView ? 'weak' : 'bookmark';
-  const emptyMsg = isWeakView
-    ? `${I.target}<p>苦手な問題はありません。<br>間違えた問題はここに集まり、${CLEAR_STREAK}回連続で正解すると外れます。</p>`
-    : `${I.star}<p>ブックマークした問題はありません。<br>問題画面・解説画面の ☆ から追加できます。</p>`;
+  const list = redo ? redoQ(sub) : isWeakView ? weakQ(sub, kd) : bmQ(sub, kd);
+  const title = redo ? '出し直し' : isWeakView ? '苦手克服' : 'ブックマーク';
+  const mode = redo ? 'redo' : isWeakView ? 'weak' : 'bookmark';
+  const emptyMsg = redo
+    ? `${I.target}<p>出し直す問題はありません。<br>過去問で、最後に ✕ だった問題と、正解でも「自信なし △」を付けた問題がここに集まります。</p>`
+    : isWeakView
+      ? `${I.target}<p>苦手な問題はありません。<br>間違えた問題はここに集まり、${CLEAR_STREAK}回連続で正解すると外れます。</p>`
+      : `${I.star}<p>ブックマークした問題はありません。<br>問題画面・解説画面の ☆ から追加できます。</p>`;
+  const scopeHTML = isWeakView ? `<div class="chips scope" role="group" aria-label="苦手克服の範囲">
+      <button class="chip" data-act="wscope" data-v="all" aria-pressed="${!redo}">苦手すべて<small>${weakQ().length}</small></button>
+      <button class="chip" data-act="wscope" data-v="redo" aria-pressed="${redo}">出し直し（最後が ✕・△ の過去問）<small>${redoN}</small></button>
+    </div>` : '';
   app().innerHTML = `${topbar(title, `${list.length}問`)}
-    ${every.length ? kindChipsHTML(every, kd) : ''}
+    ${scopeHTML}
+    ${redo ? '<p class="lead">過去問で、最後の記録が ✕ か △（自信なし）の問題です。○ で答えると外れ、△ を付けるとまた残ります。</p>' : ''}
+    ${!redo && every.length ? kindChipsHTML(every, kd) : ''}
     ${base.length ? chipsHTML(base, sub) : ''}
     ${list.length ? `
       <button class="btn primary block" data-act="start">${I.resume}${list.length}問を解く</button>
@@ -849,6 +865,7 @@ function viewPlay() {
         <span class="big">${all ? '○' : '×'}</span>
         <div><b>${all ? '正解' : '不正解'}${multi ? `（${okN}/${c.results.length}）` : `（答え：${KANA[c.orders[0].indexOf(q.blanks[0].answer)] || ''}）`}</b><span>${esc(c.note || '')}${multi ? `${c.note ? '<br>' : ''}空欄をタップすると選択肢を確認できます` : ''}</span></div>
       </div>
+      ${all && c.after ? unsureBtnHTML(c) : ''}
       ${judgeHTML(q, false, c.orders[0])}
       <section class="explain" aria-label="解説">
         <h2>解説 ${bmLineBtn(q.id)}</h2>
@@ -908,7 +925,36 @@ function viewPlay() {
     store.save(); rerender();
   }));
   $('[data-act="grade"]')?.addEventListener('click', () => { c.active = null; grade(q); });
+  $('[data-act="unsure"]')?.addEventListener('click', () => { toggleUnsure(q); rerender(); });
   $('[data-act="next"]')?.addEventListener('click', nextQuestion);
+}
+/* 自信なし（△）：正解したが勘・迷ったとき、採点のあとに付ける（v1.29.0）。
+   記録（history）は ok: true のまま unsure: true を足す。連続正解は 0 に戻り、苦手克服に入る（詰まりメモの「△で 0 に戻す」と同じ）。
+   もう一度押すと外れて、採点したときの状態に戻る。 */
+function unsureBtnHTML(c) {
+  const on = !!c.unsure;
+  return `<button class="btn block unsure ${on ? 'on' : ''}" data-act="unsure" aria-pressed="${on}">`
+    + `<span class="umk">△</span>${on ? '自信なし で記録しました（もう一度押すと取り消し）' : '自信なし（勘・迷った）なら △ を付ける'}</button>`;
+}
+function toggleUnsure(q) {
+  const s = store.d.session;
+  const c = s && s.cur;
+  if (!c || !c.graded || !c.results || !c.results.every(Boolean) || !c.after) return;
+  const on = !c.unsure;
+  c.unsure = on;
+  const p = store.d.progress[q.id];
+  if (p) {
+    if (on) {
+      p.unsure = true; p.streak = 0;
+      c.note = p.weak && c.after.weak ? '自信なし（△）で記録しました。苦手克服に入ったままです' : '自信なし（△）で記録しました。苦手克服に入れました';
+      p.weak = true;
+    } else {
+      p.unsure = false; p.streak = c.after.streak; p.weak = c.after.weak; c.note = c.after.note;
+    }
+  }
+  const h = Array.isArray(store.d.history) ? [...store.d.history].reverse().find((x) => x.id === q.id && x.at === c.at) : null;
+  if (h) { if (on) h.unsure = true; else delete h.unsure; }
+  store.save();
 }
 function keepActiveVisible(smooth = true) {
   const sheet = $('.sheet');
@@ -966,9 +1012,42 @@ function relabelRefs(text, q, order) {
     if (b != null) return range(num(a), num(b)) || m;
     return lab(num(a)) || m;
   });
-  // 数式（$…$ と $$…$$）を除いた部分だけ置き換える
-  return String(text).split(/(\$\$[\s\S]*?\$\$|\$[^$]*\$)/).map((seg, i) => (i % 2 ? seg : swap(seg))).join('')
+  // 数式（$…$ と $$…$$）を除いた部分だけ置き換える。
+  // 別の問題（ほかの回・前問など）を指す文の番号は、その問題の元の番号なので置き換えない（v1.29.0）
+  const own = sessionKeys(`${q.source || ''} ${q.no || ''}`);
+  return mathSentences(text).map((parts) => {
+    if (refersOther(parts.filter((x) => !x.math).map((x) => x.t).join(''), own)) return parts.map((x) => x.t).join('');
+    return parts.map((x) => (x.math ? x.t : swap(x.t))).join('');
+  }).join('')
     .replace(/\uE001\uE000/g, '\uE001・\uE000'); // 「②③」のように並んだ番号は「イ・ウ」
+}
+// 文（。か改行まで）ごとに分ける。数式の中では区切らない。[[{ t, math }, …], …]
+function mathSentences(text) {
+  const out = [];
+  let cur = [];
+  String(text).split(/(\$\$[\s\S]*?\$\$|\$[^$]*\$)/).forEach((seg, i) => {
+    if (!seg) return;
+    if (i % 2) { cur.push({ t: seg, math: true }); return; }
+    seg.split(/(?<=[。\n])/).forEach((piece) => {
+      cur.push({ t: piece, math: false });
+      if (/[。\n]$/.test(piece)) { out.push(cur); cur = []; }
+    });
+  });
+  if (cur.length) out.push(cur);
+  return out;
+}
+// 試験の回の印（R4上・R7下・H27 など）を拾う。R・H は「上期・下期・年度・問」が続くときだけ（抵抗 R2 などと見分けるため）
+function sessionKeys(text) {
+  const keys = [];
+  const t = String(text || '').replace(/[０-９]/g, toHalfDigit);
+  t.replace(/(令和|平成)\s*(\d{1,2})\s*年度?\s*(上|下)?/g, (m, era, n, h) => { keys.push({ e: era === '令和' ? 'R' : 'H', n: +n, h: h || '' }); return m; });
+  t.replace(/(?<![A-Za-z_])([RH])\s*(\d{1,2})\s*(?:(上|下)期?|年度?|(?=\s*問))/g, (m, e, n, h) => { keys.push({ e, n: +n, h: h || '' }); return m; });
+  return keys;
+}
+// 文が別の問題を指しているか：自分と違う回が書いてある、または「前問」「類題」など
+function refersOther(sentence, own) {
+  if (/前問|次問|別の問題|他の問題|ほかの問題|類題/.test(sentence)) return true;
+  return sessionKeys(sentence).some((k) => !own.some((o) => o.e === k.e && o.n === k.n && (!o.h || !k.h || o.h === k.h)));
 }
 // relabelRefs の目印を太字に（rich() のあとに使う）
 function crefHTML(html) { return html.replace(/\uE000([^\uE001]*)\uE001/g, '<b class="cref">$1</b>'); }
@@ -1130,7 +1209,10 @@ function grade(q) {
   }
   p.last = ok ? 'ok' : 'ng';
   p.at = Date.now();
+  p.unsure = false; // △ は採点のあとに付ける。新しく答えたら外す
   store.d.progress[q.id] = p;
+  c.at = p.at; c.unsure = false;
+  c.after = { streak: p.streak, weak: p.weak, note: c.note || '' }; // △ を取り消したときに戻す状態
   // 回答履歴：順序と選んだ選択肢まで残す（前は正解→今は誤答、の抽出用）
   if (!Array.isArray(store.d.history)) store.d.history = [];
   // no（過去問の番号）と qh（問題の指紋）も残す。パックが入れ替わっても、どの問題を解いた記録か後で確かめられるように
@@ -1795,6 +1877,7 @@ function answersOnly(list) {
     picks: Array.isArray(h.picks) ? h.picks.slice() : [],
     marks: (Array.isArray(h.picks) ? h.picks : []).map((i) => (Number.isInteger(i) ? origMark(h.subject, i) : null)),
     results: Array.isArray(h.results) ? h.results.slice() : [],
+    ...(h.unsure ? { unsure: true } : {}), // 正解したが自信なし（△、v1.29.0）。ふつうの解答には付けない
     mode: h.mode, subject: h.subject, device: h.device || device, // 別の端末から取り込んだ解答はその端末の印のまま
   }));
 }
@@ -1824,6 +1907,7 @@ function applyImported(remote) {
       at: h.at, ok: !!h.ok,
       picks: Array.isArray(h.picks) ? h.picks.slice() : [],
       results: Array.isArray(h.results) ? h.results.slice() : [],
+      ...(h.unsure && h.ok ? { unsure: true } : {}),
       mode: h.mode, subject: h.subject, device: h.device || '', got,
     });
   });
@@ -1835,16 +1919,17 @@ function applyImported(remote) {
   byQ.forEach((news, id) => {
     const p = Object.assign({ n: 0, ok: 0, streak: 0, weak: false }, store.d.progress[id] || {});
     const all = store.d.history.filter((h) => h.id === id); // 時刻順
-    const hasNg = all.some((h) => !h.ok);
+    const clean = (h) => h.ok && !h.unsure; // △（自信なし）は正解に数えるが、連続正解は 0 に戻す
+    const hasNg = all.some((h) => !clean(h));
     let tail = 0;
-    for (let i = all.length - 1; i >= 0 && all[i].ok; i--) tail += 1;
+    for (let i = all.length - 1; i >= 0 && clean(all[i]); i--) tail += 1;
     p.n += news.length;
     p.ok += news.filter((h) => h.ok).length;
     // 履歴に誤答があれば、最後の誤答からの連続正解で決める。誤答が無ければ、前の状態に正解が続いたものとして扱う
     p.streak = hasNg ? tail : p.streak + news.length;
     p.weak = (hasNg || p.weak) && p.streak < CLEAR_STREAK;
     const last = all[all.length - 1];
-    if (!p.at || last.at >= p.at) { p.last = last.ok ? 'ok' : 'ng'; p.at = last.at; }
+    if (!p.at || last.at >= p.at) { p.last = last.ok ? 'ok' : 'ng'; p.unsure = !!(last.ok && last.unsure); p.at = last.at; }
     store.d.progress[id] = p;
   });
   store.save();
@@ -2106,6 +2191,9 @@ document.addEventListener('click', (e) => {
     if (store.d.ui.mode === el.dataset.v) return;
     store.d.ui.mode = el.dataset.v; store.save();
     viewPlay(); window.scrollTo(0, 0);
+  } else if (act === 'wscope') {
+    store.d.ui.weakScope = el.dataset.v === 'redo' ? 'redo' : 'all'; store.save();
+    const y = window.scrollY; render(); window.scrollTo(0, Math.min(y, 0));
   } else if (act === 'kind') {
     store.d.ui.kind = el.dataset.v; store.save();
     const y = window.scrollY; render(); window.scrollTo(0, Math.min(y, 0));
