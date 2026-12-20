@@ -376,6 +376,78 @@ def order_list_and_link(P):
 
 
 @test
+def kaori_copy(P):
+    # かおりに送る（v1.32.0）：解き終わった結果を、番号・答え・正誤・△・時間のまとめ文にしてコピーする
+    src = {"T901": "H25 問1", "T905": "R5上 問2"}
+    P.js("(t)=>setDupTable(t)", {"made": "test", "same": {"T901": ["T905"]}, "similar": [], "src": src})
+    def q(i, no, **kw):
+        base = {"id": f"k-q{i}", "no": no, "subject": "理論", "unit": "送るテスト", "source": f"{no}（R4上 問{i}）", "order": i,
+                "text": f"送るテスト {no} の答えは{{{{1}}}}。", "blanks": [{"label": "1", "choices": ["あ", "い", "う", "え", "お"], "answer": 3}], "explanation": ""}
+        base.update(kw); return base
+    multi = q(3, "T903", text="送るテスト {{ア}} と {{イ}}。", blanks=[
+        {"label": "ア", "choices": ["大きく", "小さく"], "answer": 0}, {"label": "イ", "choices": ["上", "下"], "answer": 1}])
+    qs = [q(1, "T901", source="T901（H25 問1）"), q(2, "T902"), multi, q(4, "T904"), q(5, "T905", source="T905（R5上 問2）")]
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "送るテスト", "questions": qs}, ensure_ascii=False))
+    P.js("()=>{ store.d.ui.mode='output'; store.save(); }")
+    # 別名の T905 で並べる → 代表 T901 が出る。T904 は解かずに終える
+    P.open("#/order")
+    P.pg.fill('[data-act="otext"]', "T905 T902 T903 T904")
+    P.pg.wait_for_timeout(300)
+    P.pg.click('[data-act="ostart"]'); P.pg.wait_for_timeout(300)
+    assert P.js("()=>store.d.session.via") == {"k-q1": "T905"}
+    # 1 問目：正解して △。開いてから 65 秒たったことにする
+    P.js("()=>{ const c=store.d.session.cur; c.since=Date.now()-65000; c.picks=[3]; grade(store.d.questions['k-q1']); toggleUnsure(store.d.questions['k-q1']); }")
+    h = P.js("()=>store.d.history[store.d.history.length-1]")
+    assert h["via"] == "T905" and h["no"] == "T901" and h["unsure"] is True and 64 <= h["sec"] <= 67, h
+    P.js("()=>nextQuestion()"); P.pg.wait_for_timeout(150)
+    # 2 問目：まちがえて、前へで解き直して正解
+    P.js("()=>{ const c=store.d.session.cur; c.since=Date.now()-5000; c.picks=[1]; grade(store.d.questions['k-q2']); }")
+    P.js("()=>prevQuestion()"); P.pg.wait_for_timeout(100)
+    P.js("()=>nextQuestion()"); P.pg.wait_for_timeout(100)
+    assert P.js("()=>store.d.session.cur.id") == "k-q2"
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[3]; grade(store.d.questions['k-q2']); nextQuestion(); }")
+    # 3 問目（空欄 2 つ）：イをまちがえる
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[0,0]; grade(store.d.questions['k-q3']); }")
+    # 途中で出題リストの画面へ：時間は止まり、「解いたところまで」を送れる
+    P.open("#/order")
+    assert "解いたところまでをかおりに送る" in P.pg.inner_text("#app")
+    t = P.js("()=>kaoriText(store.d.session,{partial:true})")
+    assert "（途中まで）" in t and "まだ解いていない：T904" in t, t
+    # 終わらせる
+    P.js("()=>{ store.d.session.pos=3; store.d.session.cur=null; nextQuestion(); }"); P.pg.wait_for_timeout(200)
+    assert P.js("()=>location.hash") == "#/done"
+    assert "かおりに送る" in P.pg.inner_text("#app")
+    t = P.js("()=>kaoriText(store.d.lastSession)")
+    lines = t.split("\n")
+    assert lines[0].startswith("【電験ドリルの結果】出題リスト"), t
+    assert "3問中 2問正解（うち△ 1）・× 1" in lines[1], t
+    assert "1. T905（R5上 問2）　※T901（H25 問1） と同じ問題　△　1分0" in t, t
+    assert "   選んだ (4) え" in t, t
+    assert "2. T902（R4上 問2）　○" in t and "（1回目 × → 2回目 ○）" in t, t
+    assert "3. T903（R4上 問3）　×" in t, t
+    assert "   (ア) ○ (1) 大きく" in t and "   (イ) × 選んだ (1) 上 ／ 正解 (2) 下" in t, t
+    assert "まだ解いていない：T904" in t, t
+    assert t.rstrip().endswith("× と △ の問題の解説をお願い。"), t
+    # ボタン：クリップボードに入る
+    P.ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+    P.pg.click('[data-act="kaori"]'); P.pg.wait_for_timeout(200)
+    assert P.js("()=>navigator.clipboard.readText()") == t
+    assert "コピーしました" in P.toast()
+    # 前回の結果として出題リストの画面からも送れる
+    P.open("#/order")
+    assert "前回の結果をかおりに送る" in P.pg.inner_text("#app")
+    # 書き出しに sec が乗る
+    out = P.js("()=>answersOnly(store.d.history.slice(-1))")[0]
+    assert out.get("sec", 0) >= 0
+    first = P.js("()=>answersOnly(store.d.history.filter(h=>h.via==='T905'))")[0]
+    assert first["via"] == "T905" and 64 <= first["sec"] <= 67, first
+    # 解いていない演習（インプットだけ）にはボタンを出さない
+    P.js("()=>{ store.d.lastSession={mode:'list',title:'問題一覧',queue:['k-q4'],stats:{n:0,ok:0},log:[]}; store.save(); }")
+    P.open("#/done")
+    assert "かおりに送る" not in P.pg.inner_text("#app")
+
+
+@test
 def duplicates_fold_and_show(P):
     # 過去問の重複（v1.31.0）：完全一致は一番古い番号が代表、ほかは別名。類題はつなぐだけ。番号は振り直さない
     src = {"T901": "H25 問1", "T905": "R5上 問2", "T907": "R6下 問3", "T920": "R7上 問4", "T910": "H26 問1", "T911": "R3 問5"}
