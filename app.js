@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.32.0';
+const APP_VERSION = '1.33.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -212,6 +212,7 @@ function normalize(raw) {
     questions: d.questions && typeof d.questions === 'object' ? d.questions : {},
     progress: d.progress && typeof d.progress === 'object' ? d.progress : {},
     history: Array.isArray(d.history) ? d.history : [], // 回答履歴（1回答1件。バックアップに含まれる）
+    skips: Array.isArray(d.skips) ? d.skips : [], // 解かずにスキップした記録（v1.33.0）。回答履歴・正誤には入れない
     bookmarks: Array.isArray(d.bookmarks) ? d.bookmarks : [],
     session: d.session || null,
     lastSession: d.lastSession || null,
@@ -436,6 +437,9 @@ function foldAliases() {
   let changed = false;
   if (Array.isArray(d.history)) {
     d.history = d.history.map((h) => { const c = canonAnswer(h); if (c !== h) changed = true; return c; });
+  }
+  if (Array.isArray(d.skips)) {
+    d.skips = d.skips.map((h) => { const c = canonAnswer(h); if (c !== h) changed = true; return c; });
   }
   map.forEach((rid, aid) => {
     if (d.progress[aid]) { d.progress[rid] = mergeProg(d.progress[rid], d.progress[aid]); delete d.progress[aid]; changed = true; }
@@ -1161,7 +1165,7 @@ function viewPlay() {
         <span class="k">${KANA[pos]}</span><span class="v">${choiceHTML(b.choices[ci])}</span><span class="mk">${mk}</span></button>`;
     }).join('');
     sheetHTML = `<div class="sheet" role="dialog" aria-label="選択肢"><div class="sheet-in">
-      <div class="sheet-h"><div class="sheet-t">${title}</div>${res}<button class="iconbtn" data-act="sheet-close" aria-label="閉じる">${I.close}</button></div>
+      <div class="sheet-h"><div class="sheet-t">${title}</div>${res}${c.graded ? '' : '<button class="sheet-skip" data-act="skip" aria-label="解かずにスキップ">スキップ</button>'}<button class="iconbtn" data-act="sheet-close" aria-label="閉じる">${I.close}</button></div>
       ${sub}<div class="choices ${cols2 ? 'cols2' : ''}">${btns}</div></div></div>`;
   }
 
@@ -1207,9 +1211,9 @@ function viewPlay() {
     const isLast = !s.endless && s.pos + 1 >= s.queue.length;
     action = `<button class="btn primary" data-act="next">${isLast ? '結果を見る' : '次の問題'}${I.next}</button>`;
   } else if (multi) {
-    action = `<button class="btn primary" data-act="grade" ${allPicked ? '' : 'disabled'}>${allPicked ? '採点する' : `あと${c.picks.filter((p) => p === null).length}か所 選んでください`}</button>`;
+    action = `${skipBtnHTML(false)}<button class="btn primary" data-act="grade" ${allPicked ? '' : 'disabled'}>${allPicked ? '採点する' : `あと${c.picks.filter((p) => p === null).length}か所 選んでください`}</button>`;
   } else {
-    action = '<span class="grow"></span>';
+    action = skipBtnHTML(true);
   }
 
   app().innerHTML = `${topbar(s.title, counter, starBtn(q.id))}
@@ -1255,8 +1259,31 @@ function viewPlay() {
     store.save(); rerender();
   }));
   $('[data-act="grade"]')?.addEventListener('click', () => { c.active = null; grade(q); });
+  app().querySelectorAll('[data-act="skip"]').forEach((el) => el.addEventListener('click', () => { c.active = null; skipQuestion(q); }));
   $('[data-act="unsure"]')?.addEventListener('click', () => { toggleUnsure(q); rerender(); });
   $('[data-act="next"]')?.addEventListener('click', nextQuestion);
+}
+/* スキップ（v1.33.0）：答えを選ばずに次の問題へ進む。解かずにかおりに解説を頼みたいとき用。
+   正誤（progress）・回答履歴（history）・この演習の正解数には入れず、store.d.skips に別に残す。
+   この演習の log には skip: true で入り、「かおりに送る」のまとめに「スキップ（解説希望）」として出る。
+   前へで戻れば、ふつうに解き直せる（そのときはあとから解いたほうがまとめに出る）。 */
+function skipBtnHTML(wide) {
+  return `<button class="btn skip ${wide ? 'wide' : ''}" data-act="skip" aria-label="解かずにスキップ">スキップ${wide ? '<small>解かずにかおりに聞く</small>' : ''}</button>`;
+}
+function skipQuestion(q) {
+  const s = store.d.session;
+  const c = s && s.cur;
+  if (!c || c.graded) return;
+  curPause(c);
+  const sec = Math.round((Number(c.spent) || 0) / 1000);
+  const at = Date.now();
+  const via = s.via && typeof s.via[q.id] === 'string' && s.via[q.id] !== q.no ? s.via[q.id] : '';
+  if (!Array.isArray(store.d.skips)) store.d.skips = [];
+  store.d.skips.push({ id: q.id, ...(q.no ? { no: q.no } : {}), qh: questionHash(q), at, ...(sec > 0 ? { sec } : {}), ...(via ? { via } : {}), mode: s.mode, subject: q.subject, device: deviceId() });
+  if (!Array.isArray(s.log)) s.log = [];
+  s.log.push({ id: q.id, at, skip: true });
+  toast('スキップしました。終わったら「かおりに送る」で解説を頼めます');
+  nextQuestion();
 }
 /* 自信なし（△）：正解したが勘・迷ったとき、採点のあとに付ける（v1.29.0）。
    記録（history）は ok: true のまま unsure: true を足す。連続正解は 0 に戻り、苦手克服に入る（詰まりメモの「△で 0 に戻す」と同じ）。
@@ -1615,18 +1642,20 @@ function viewDone() {
   if (!l) { go('#/'); return; }
   const weakN = weakQ().length;
   const canSend = !!kaoriText(l);
+  const skipN = [...sessionTries(l).values()].filter((g) => g[g.length - 1].skip).length;
   app().innerHTML = `${topbar('おつかれさまでした')}
     <div class="done">
       <p>${esc(l.title)} の演習が終わりました</p>
       ${l.stats.n ? `<div class="ring">${l.stats.ok} / ${l.stats.n}</div>
-      <p>正答率 ${pct(l.stats.ok, l.stats.n)}%</p>` : '<p>最後の問題まで確認しました</p>'}
+      <p>正答率 ${pct(l.stats.ok, l.stats.n)}%</p>` : (skipN ? '' : '<p>最後の問題まで確認しました</p>')}
+      ${skipN ? `<p>スキップ ${skipN}問（正答率には入れていません）</p>` : ''}
       <div class="btns">
         ${canSend ? `<button class="btn primary" data-act="kaori">${I.list}かおりに送る（結果をコピー）</button>` : ''}
         <button class="btn ${canSend ? '' : 'primary'}" data-act="again">${I.resume}同じ問題をもう一度</button>
         ${weakN ? `<a class="btn" href="#/weak">${I.target}苦手克服へ（${weakN}問）</a>` : ''}
         <a class="btn" href="#/">トップへ戻る</a>
       </div>
-      ${canSend ? '<p class="lead small">番号・選んだ答え・正誤・△・かかった時間をまとめてコピーします。かおりのチャットに貼ってください。</p><div id="kaori-out"></div>' : ''}
+      ${canSend ? '<p class="lead small">番号・選んだ答え・正誤・△・スキップ・かかった時間をまとめてコピーします。かおりのチャットに貼ってください。</p><div id="kaori-out"></div>' : ''}
     </div>`;
   $('[data-act="kaori"]')?.addEventListener('click', () => copyKaori(l, $('#kaori-out')));
   $('[data-act="again"]').addEventListener('click', () => {
@@ -1661,28 +1690,47 @@ function kaoriName(h, q) {
   if (h.via && h.via !== no && h.via !== h.id) return `${h.via}${src[h.via] ? `（${src[h.via]}）` : ''}　※${named} と同じ問題`;
   return named;
 }
-const kaoriMark = (h) => (h.ok ? (h.unsure ? '△' : '○') : '×');
-// sess：今の演習（store.d.session）か、終わった演習（store.d.lastSession）。解いた問題が無ければ ''
-function kaoriText(sess, { partial = false } = {}) {
-  if (!sess || !Array.isArray(sess.log) || !sess.log.length) return '';
+const kaoriMark = (h) => (h.skip ? 'スキップ' : h.ok ? (h.unsure ? '△' : '○') : '×');
+// 演習の log を、解いた記録（history）とスキップの記録（skips）に引き当て、問題ごと（初めて出た順）にまとめる。
+// 前へで解き直した分も同じ問題にまとめる。最後の記録がその問題の結果（v1.33.0 でスキップも入る）
+function sessionTries(sess) {
+  const groups = new Map();
+  if (!sess || !Array.isArray(sess.log) || !sess.log.length) return groups;
   const hist = Array.isArray(store.d.history) ? store.d.history : [];
   const byKey = new Map(hist.map((h) => [`${h.id}|${h.at}`, h]));
-  const tries = sess.log.map((l) => byKey.get(`${l.id}|${l.at}`) || byKey.get(`${canonId(l.id)}|${l.at}`)).filter(Boolean);
-  if (!tries.length) return '';
-  const groups = new Map(); // 問題ごと（初めて解いた順）。前へで解き直した分も同じ問題にまとめる
-  tries.forEach((h) => { if (!groups.has(h.id)) groups.set(h.id, []); groups.get(h.id).push(h); });
+  const skips = Array.isArray(store.d.skips) ? store.d.skips : [];
+  const skKey = new Map(skips.map((h) => [`${h.id}|${h.at}`, h]));
+  sess.log.forEach((l) => {
+    let h;
+    if (l.skip) {
+      const r = skKey.get(`${l.id}|${l.at}`) || skKey.get(`${canonId(l.id)}|${l.at}`);
+      h = Object.assign({ id: canonId(l.id), at: l.at }, r || {}, { skip: true });
+    } else h = byKey.get(`${l.id}|${l.at}`) || byKey.get(`${canonId(l.id)}|${l.at}`);
+    if (!h) return;
+    if (!groups.has(h.id)) groups.set(h.id, []);
+    groups.get(h.id).push(h);
+  });
+  return groups;
+}
+// sess：今の演習（store.d.session）か、終わった演習（store.d.lastSession）。解いた問題もスキップも無ければ ''
+function kaoriText(sess, { partial = false } = {}) {
+  const groups = sessionTries(sess);
+  if (!groups.size) return '';
+  const firstAt = Math.min(...[...groups.values()].map((g) => g[0].at));
   const added = new Set(Array.isArray(sess.added) ? sess.added : []);
-  let ok = 0; let unsure = 0; let total = 0;
+  let ok = 0; let unsure = 0; let skipped = 0; let total = 0;
   const lines = [];
   [...groups.values()].forEach((g, k) => {
-    const h = g[g.length - 1]; // 最後に解いたもの
+    const h = g[g.length - 1]; // 最後に解いたもの（スキップを含む）
     const q = store.d.questions[h.id];
-    if (h.ok) { ok += 1; if (h.unsure) unsure += 1; }
-    if (Number.isFinite(h.sec)) total += h.sec;
-    const t = fmtSec(h.sec);
+    if (h.skip) skipped += 1;
+    else if (h.ok) { ok += 1; if (h.unsure) unsure += 1; }
+    if (!h.skip && Number.isFinite(h.sec)) total += h.sec;
+    const t = h.skip ? '' : fmtSec(h.sec);
+    const mark = h.skip ? 'スキップ（解説希望）' : kaoriMark(h);
     const retry = g.length > 1 ? `　（${g.map((x, i) => `${i + 1}回目 ${kaoriMark(x)}`).join(' → ')}）` : '';
-    lines.push(`${k + 1}. ${kaoriName(h, q)}${added.has(h.id) ? '［類題で追加］' : ''}　${kaoriMark(h)}${t ? `　${t}` : ''}${retry}`);
-    if (!q || !Array.isArray(q.blanks)) return;
+    lines.push(`${k + 1}. ${kaoriName(h, q)}${added.has(h.id) ? '［類題で追加］' : ''}　${mark}${t ? `　${t}` : ''}${retry}`);
+    if (h.skip || !q || !Array.isArray(q.blanks)) return;
     const picks = Array.isArray(h.picks) ? h.picks : [];
     if (q.blanks.length === 1) {
       const b = q.blanks[0];
@@ -1698,22 +1746,26 @@ function kaoriText(sess, { partial = false } = {}) {
       else lines.push(`   (${lab}) × 選んだ ${kaoriChoice(b, picks[bi], q.subject)} ／ 正解 ${kaoriChoice(b, b.answer, q.subject)}`);
     });
   });
-  const n = groups.size;
+  const n = groups.size - skipped; // 答えた問題の数（スキップは正答率に入れない）
   const solved = new Set(groups.keys());
   const left = (Array.isArray(sess.queue) ? sess.queue : []).map(canonId).filter((id, i, a) => !solved.has(id) && a.indexOf(id) === i && store.d.questions[id]);
   const nameOf = (id) => { const q = store.d.questions[id]; const v = sess.via && sess.via[id]; return v || (q && q.no) || id; };
-  const d = new Date(Number(sess.startedAt) || tries[0].at);
+  const d = new Date(Number(sess.startedAt) || firstAt);
   const when = `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
   const wrong = n - ok;
+  const score = n ? `${n}問中 ${ok}問正解${unsure ? `（うち△ ${unsure}）` : ''}${wrong ? `・× ${wrong}` : ''}` : '';
+  const sk = skipped ? `スキップ ${skipped}問` : '';
+  const want = [wrong ? '×' : '', unsure ? '△' : '', skipped ? 'スキップ' : ''].filter(Boolean);
   return [
     `【電験ドリルの結果】${sess.title || '演習'}　${when}${partial ? '（途中まで）' : ''}`,
-    `${n}問中 ${ok}問正解${unsure ? `（うち△ ${unsure}）` : ''}${wrong ? `・× ${wrong}` : ''}${total ? `　合計 ${fmtSec(total)}` : ''}`,
-    '○正解　△正解だけど自信なし　×不正解。選択肢の番号は元の過去問の番号（画面のア・イ…ではない）',
+    `${[score, sk].filter(Boolean).join('・')}${total ? `　合計 ${fmtSec(total)}` : ''}`,
+    `○正解　△正解だけど自信なし　×不正解${skipped ? '　スキップ＝解かずに飛ばした' : ''}。選択肢の番号は元の過去問の番号（画面のア・イ…ではない）`,
     '',
     ...lines,
     ...(left.length ? ['', `まだ解いていない：${left.map(nameOf).join(' ')}`] : []),
     '',
-    wrong || unsure ? '× と △ の問題の解説をお願い。' : '全部 ○ でした。解説や次の問題をお願い。',
+    want.length ? `${want.join(' と ')} の問題の解説をお願い。` : '全部 ○ でした。解説や次の問題をお願い。',
+    ...(skipped ? ['スキップした問題は解いていないので、解き方から教えてね。'] : []),
   ].join('\n');
 }
 async function copyKaori(sess, outEl, opts) {
