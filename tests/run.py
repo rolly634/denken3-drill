@@ -448,6 +448,85 @@ def kaori_copy(P):
 
 
 @test
+def skip_to_kaori(P):
+    # スキップ（v1.33.0）：答えずに次へ。正誤・回答履歴・正解数には入れず、skips に残して「かおりに送る」に出す
+    src = {"T901": "H25 問1", "T905": "R5上 問2"}
+    P.js("(t)=>setDupTable(t)", {"made": "test", "same": {"T901": ["T905"]}, "similar": [], "src": src})
+    def q(i, no, **kw):
+        base = {"id": f"k-q{i}", "no": no, "subject": "理論", "unit": "送るテスト", "source": f"{no}（R4上 問{i}）", "order": i,
+                "text": f"送るテスト {no} の答えは{{{{1}}}}。", "blanks": [{"label": "1", "choices": ["あ", "い", "う", "え", "お"], "answer": 3}], "explanation": ""}
+        base.update(kw); return base
+    multi = q(3, "T903", text="送るテスト {{ア}} と {{イ}}。", blanks=[
+        {"label": "ア", "choices": ["大きく", "小さく"], "answer": 0}, {"label": "イ", "choices": ["上", "下"], "answer": 1}])
+    qs = [q(1, "T901", source="T901（H25 問1）"), q(2, "T902"), multi, q(4, "T904"), q(5, "T905", source="T905（R5上 問2）")]
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "送るテスト", "questions": qs}, ensure_ascii=False))
+    P.js("()=>{ store.d.ui.mode='output'; store.save(); }")
+    P.open("#/order")
+    P.pg.fill('[data-act="otext"]', "T905 T902 T903 T904")
+    P.pg.wait_for_timeout(300)
+    P.pg.click('[data-act="ostart"]'); P.pg.wait_for_timeout(300)
+    # 1 問目（別名 T905 → 代表 T901）：スキップのボタンで次へ
+    assert P.pg.query_selector('[data-act="skip"].wide')
+    P.pg.click('[data-act="skip"]'); P.pg.wait_for_timeout(200)
+    assert P.js("()=>store.d.session.cur.id") == "k-q2"
+    sk = P.js("()=>store.d.skips")
+    assert len(sk) == 1 and sk[0]["id"] == "k-q1" and sk[0]["no"] == "T901" and sk[0]["via"] == "T905", sk
+    assert P.js("()=>store.d.history.length") == 0 and not P.js("()=>store.d.progress['k-q1']")
+    assert P.js("()=>store.d.session.stats") == {"n": 0, "ok": 0}
+    assert "スキップしました" in P.toast()
+    # 2 問目：まちがえる
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[1]; grade(store.d.questions['k-q2']); nextQuestion(); }"); P.pg.wait_for_timeout(150)
+    # 3 問目（空欄 2 つ）：最初に開く選択肢パネルにもスキップ。閉じると「採点する」の横にスキップ。
+    # 片方選んでからスキップしても記録は残らない
+    assert P.pg.query_selector('.sheet [data-act="skip"]')
+    P.js("()=>{ store.d.session.cur.picks=[0,null]; store.d.session.cur.active=null; viewPlay(); }")
+    assert P.pg.query_selector('.actionbar [data-act="skip"]:not(.wide)') and P.pg.query_selector('[data-act="grade"]')
+    P.pg.click('[data-act="skip"]'); P.pg.wait_for_timeout(150)
+    # 4 問目：スキップして終わる
+    P.pg.click('[data-act="skip"]'); P.pg.wait_for_timeout(250)
+    assert P.js("()=>location.hash") == "#/done"
+    body = P.pg.inner_text("#app")
+    assert "0 / 1" in body and "スキップ 3問" in body and "かおりに送る" in body, body
+    assert P.js("()=>store.d.history.length") == 1 and P.js("()=>store.d.lastSession.stats") == {"n": 1, "ok": 0}
+    assert not P.js("()=>store.d.progress['k-q3'] || store.d.progress['k-q4']")
+    t = P.js("()=>kaoriText(store.d.lastSession)")
+    assert "1問中 0問正解・× 1・スキップ 3問" in t.split("\n")[1], t
+    assert "スキップ＝解かずに飛ばした" in t, t
+    assert "1. T905（R5上 問2）　※T901（H25 問1） と同じ問題　スキップ（解説希望）" in t, t
+    assert "2. T902（R4上 問2）　×" in t, t
+    assert "3. T903（R4上 問3）　スキップ（解説希望）" in t and "(ア)" not in t, t
+    assert "4. T904（R4上 問4）　スキップ（解説希望）" in t and "まだ解いていない" not in t, t
+    assert t.rstrip().endswith("× と スキップ の問題の解説をお願い。\nスキップした問題は解いていないので、解き方から教えてね。"), t
+    # スキップしてから前へで戻って解くと、あとから解いたほうが結果になる
+    P.open("#/order")
+    P.pg.fill('[data-act="otext"]', "T902 T904")
+    P.pg.wait_for_timeout(300)
+    P.pg.click('[data-act="ostart"]'); P.pg.wait_for_timeout(300)
+    P.pg.click('[data-act="skip"]'); P.pg.wait_for_timeout(150)
+    P.js("()=>prevQuestion()"); P.pg.wait_for_timeout(100)
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[3]; grade(store.d.questions['k-q2']); nextQuestion(); }"); P.pg.wait_for_timeout(100)
+    P.pg.click('[data-act="skip"]'); P.pg.wait_for_timeout(250)
+    t = P.js("()=>kaoriText(store.d.lastSession)")
+    assert "1問中 1問正解・スキップ 1問" in t and "1. T902（R4上 問2）　○　（1回目 スキップ → 2回目 ○）" in t, t
+    assert t.rstrip().endswith("スキップ の問題の解説をお願い。\nスキップした問題は解いていないので、解き方から教えてね。"), t
+    # 別名で残ったスキップの記録も代表にまとめる
+    P.js("()=>{ store.d.skips.push({id:'k-q5', no:'T905', at:1}); foldAliases(); }")
+    s0 = P.js("()=>store.d.skips.find(h=>h.at===1)")
+    assert s0["id"] == "k-q1" and s0["via"] == "T905", s0
+    # バックアップに入り、読み直しても残る
+    P.reload()
+    assert P.js("()=>store.d.skips.length") == 6
+    # 全部スキップした演習：正答率の輪は出さず、スキップの数だけ出す
+    P.open("#/order")
+    P.pg.fill('[data-act="otext"]', "T904")
+    P.pg.wait_for_timeout(300)
+    P.pg.click('[data-act="ostart"]'); P.pg.wait_for_timeout(300)
+    P.pg.click('[data-act="skip"]'); P.pg.wait_for_timeout(250)
+    assert not P.pg.query_selector(".ring") and "スキップ 1問" in P.pg.inner_text("#app")
+    assert P.js("()=>kaoriText(store.d.lastSession)").split("\n")[1] == "スキップ 1問"
+
+
+@test
 def duplicates_fold_and_show(P):
     # 過去問の重複（v1.31.0）：完全一致は一番古い番号が代表、ほかは別名。類題はつなぐだけ。番号は振り直さない
     src = {"T901": "H25 問1", "T905": "R5上 問2", "T907": "R6下 問3", "T920": "R7上 問4", "T910": "H26 問1", "T911": "R3 問5"}

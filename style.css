@@ -165,7 +165,7 @@ a { color: var(--accent); }
 .listhead .topbar { position: static; background: none; backdrop-filter: none; -webkit-backdrop-filter: none; border-bottom: 0; }
 .qsearch { margin: 2px 0 0; }
 .sharelink { margin-top: 8px; }
-.sharelink input { width: 100%; min-height: 40px; padding: 0 10px; margin: 2px 0 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2, var(--ink)); font-size: 13px; }
+.sharelink input { width: 100%; min-height: 40px; padding: 0 10px; margin: 2px 0 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); font-size: 13px; }
 .qsearch input { width: 100%; min-height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 16px; }
 .qrow { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 0; background: none; text-align: left; border-top: 1px solid var(--line); }
 li:first-child > .qrow { border-top: 0; }
@@ -264,6 +264,7 @@ button.slot { font: inherit; font-weight: 700; cursor: pointer; vertical-align: 
 .sheet-h .res { font-size: 13px; font-weight: 700; white-space: nowrap; }
 .sheet-h .res.ok { color: var(--ok); }
 .sheet-h .res.ng { color: var(--ng); }
+.sheet-h .sheet-skip { flex: none; min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); font: inherit; font-size: 13px; font-weight: 700; } /* v1.33.0 */
 .sheet .prompt { margin: -2px 0 8px; font-size: 14px; color: var(--ink-2); }
 @keyframes sheet-up { from { transform: translateY(30px); opacity: .4; } to { transform: none; opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .sheet { animation: none; } }
@@ -362,6 +363,10 @@ button.slot { font: inherit; font-weight: 700; cursor: pointer; vertical-align: 
 .actionbar .btn.prev svg { width: 20px; height: 20px; }
 .actionbar .btn.prev[disabled] { opacity: .4; }
 .actionbar .grow { flex: 1; }
+/* スキップ（v1.33.0）：答えを選ばずに次へ。空欄が 1 つの問題では横いっぱい、2 つ以上では「採点する」の横に小さく */
+.actionbar .btn.skip { flex: none; padding: 0 14px; color: var(--ink-2); }
+.actionbar .btn.skip.wide { flex: 1; flex-direction: column; gap: 0; line-height: 1.25; }
+.actionbar .btn.skip small { font-size: 12px; font-weight: 400; color: var(--ink-3); }
 
 /* ---------- done ---------- */
 .done { text-align: center; padding: 48px 0 0; }
