@@ -376,6 +376,63 @@ def order_list_and_link(P):
 
 
 @test
+def duplicates_fold_and_show(P):
+    # 過去問の重複（v1.31.0）：完全一致は一番古い番号が代表、ほかは別名。類題はつなぐだけ。番号は振り直さない
+    src = {"T901": "H25 問1", "T905": "R5上 問2", "T907": "R6下 問3", "T920": "R7上 問4", "T910": "H26 問1", "T911": "R3 問5"}
+    table = {"made": "test", "same": {"T901": ["T905", "T907"]},
+             "similar": [["T901", "T920", "num"], ["T910", "T911", "part"]], "src": src}
+    def q(i, no):
+        return {"id": f"d-q{i}", "no": no, "subject": "理論", "unit": "重複テスト", "source": f"{no}（{src[no]}）", "order": i,
+                "text": f"重複テスト {no} の答えは{{{{1}}}}。", "blanks": [{"label": "1", "choices": ["あ", "い", "う"], "answer": 0}], "explanation": ""}
+    qs = [q(1, "T901"), q(5, "T905"), q(7, "T907"), q(20, "T920"), q(10, "T910")]
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "重複テスト", "questions": qs}, ensure_ascii=False))
+    P.js("()=>{ store.d.ui.mode='output'; store.save(); }")
+    # 前の版で、別名の番号で解いた記録とブックマーク
+    P.js("""()=>{ const t=Date.now();
+      store.d.progress['d-q1']={n:1,ok:1,streak:1,weak:false,last:'ok',at:t-5000};
+      store.d.progress['d-q5']={n:2,ok:1,streak:0,weak:true,last:'ng',at:t-1000};
+      store.d.history.push({id:'d-q1',no:'T901',at:t-5000,ok:true,picks:[0],results:[true],mode:'list',subject:'理論'});
+      store.d.history.push({id:'d-q5',no:'T905',at:t-1000,ok:false,picks:[1],results:[false],mode:'list',subject:'理論'});
+      store.d.bookmarks.push('d-q7'); }""")
+    P.js("(t)=>{ setDupTable(t); foldAliases(); }", table)
+    assert P.js("()=>allQ().map(q=>q.id)") == ["d-q1", "d-q10", "d-q20"]
+    h = P.js("()=>store.d.history.slice(-2)")
+    assert [x["id"] for x in h] == ["d-q1", "d-q1"] and h[1]["no"] == "T901" and h[1]["via"] == "T905", h
+    p = P.js("()=>[store.d.progress['d-q1'], store.d.progress['d-q5']]")
+    assert p[1] is None and p[0]["n"] == 3 and p[0]["ok"] == 2 and p[0]["last"] == "ng" and p[0]["weak"] is True, p
+    assert P.js("()=>store.d.bookmarks.includes('d-q1') && !store.d.bookmarks.includes('d-q7')")
+    assert P.js("()=>foldAliases()") is False   # 何度やっても同じ
+    assert P.js("()=>answersOnly(store.d.history).slice(-1)[0].via") == "T905"
+    # 別名の番号で探しても代表が出る
+    assert P.js("()=>searchQ('905').map(q=>q.id)") == ["d-q1"]
+    assert P.js("()=>searchQ('T907').map(q=>q.id)") == ["d-q1"]
+    P.js("()=>{ listQuery='905'; location.hash='#/list'; }"); P.pg.wait_for_timeout(300)
+    t = P.pg.inner_text("#listbody")
+    assert "T905 と同じ問題" in t and "3回出題" in t, t
+    # 出題リスト：別名は代表を出す
+    r = P.js("()=>{ const x=parseOrder('T905 T920 T999'); return [x.ids, x.items.map(i=>i.tok)]; }")
+    assert r == [["d-q1", "d-q20"], ["T905→T901", "T920"]], r
+    # 問題画面：出題回数・回・完全一致、類題のボタン（押すと次の問題に入る）
+    P.js("()=>startOrder('T905')"); P.pg.wait_for_timeout(300)
+    t = P.pg.inner_text(".dupinfo")
+    assert "完全一致" in t and "3回出題" in t and "R5上 問2" in t and "R6下 問3" in t and "T920" in t and "数値違い" in t, t
+    P.pg.click('[data-act="similar"]'); P.pg.wait_for_timeout(200)
+    assert P.js("()=>store.d.session.queue") == ["d-q1", "d-q20"]
+    # 相手を取り込んでいない類題は押せない印で出す
+    P.js("()=>startSession('list',['d-q10'])"); P.pg.wait_for_timeout(300)
+    t = P.pg.inner_text(".dupinfo")
+    assert "T911" in t and "未取り込み" in t, t
+    # 古い並びに別名が残っていても代表を出す
+    P.js("()=>startSession('list',['d-q7'])"); P.pg.wait_for_timeout(300)
+    assert P.js("()=>store.d.session.cur.id") == "d-q1"
+    # もう 1 台が前の版で送った別名の解答も、代表に入れる（同じ解答は二重にしない）
+    n = P.js("()=>store.d.history.length")
+    added = P.js("()=>{ const h=store.d.history.find(x=>x.via==='T905'); return applyImported([{id:'d-q5',no:'T905',at:h.at,ok:false,picks:[1],results:[false]},{id:'d-q7',no:'T907',at:Date.now()+9e4,ok:true,picks:[0],results:[true]}]); }")
+    assert added == 1 and P.js("()=>store.d.history.length") == n + 1 and P.js("()=>store.d.history.slice(-1)[0].id") == "d-q1"
+    assert not P.errors, P.errors
+
+
+@test
 def choice_order_recorded(P):
     # 画面に出した選択肢の並びを記録と書き出しに残す（v1.30.0）。v1.29.0 までの記録もそのまま読める
     P.paste(F.questions_file())
