@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.31.0';
+const APP_VERSION = '1.32.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -197,8 +197,13 @@ if (storeChannel) {
     try { const raw = await store.readAll(); if (raw) { store.d = normalize(raw); render(); } } catch (e) { /* noop */ }
   };
 }
-window.addEventListener('pagehide', () => { if (store.d) { store.stash(); store.flush(); } });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && store.d) { store.stash(); store.flush(); } });
+window.addEventListener('pagehide', () => { if (store.d) { curPause(store.d.session && store.d.session.cur); store.stash(); store.flush(); } });
+document.addEventListener('visibilitychange', () => {
+  if (!store.d) return;
+  const c = store.d.session && store.d.session.cur;
+  if (document.visibilityState === 'hidden') { curPause(c); store.stash(); store.flush(); }
+  else if (/^#\/play/.test(location.hash)) curResume(c);
+});
 
 function normalize(raw) {
   const d = raw && typeof raw === 'object' ? raw : {};
@@ -397,6 +402,7 @@ function queueSimilar(id) {
   const q = store.d.questions[id];
   if (!s || !q) return;
   s.queue = [...s.queue.slice(0, s.pos + 1), id, ...s.queue.slice(s.pos + 1)];
+  s.added = [...(Array.isArray(s.added) ? s.added : []), id];
   store.save();
   toast(`${q.no || srcLabel(q)} を次に出します`);
   render();
@@ -967,7 +973,10 @@ function startOrder(text) {
   store.d.ui.orderText = String(text || '').slice(0, 4000);
   store.save();
   if (!r.ids.length) { toast(r.missing.length ? `${missingText(r.missing)}。出せる問題がありません` : '番号が見つかりません（T064 のように書いてください）', 5000); return false; }
-  startSession('order', r.ids, 0, 'all', 'all', r.missing.length ? { missing: r.missing.slice(0, 50) } : null);
+  // 別名の番号で書かれていた問題は、その番号を覚えておく（解いた記録の via、「かおりに送る」のまとめに出す）
+  const via = {};
+  r.items.forEach((x) => { const i = x.tok.indexOf('→'); if (i > 0 && !via[x.id]) via[x.id] = x.tok.slice(0, i); });
+  startSession('order', r.ids, 0, 'all', 'all', { ...(r.missing.length ? { missing: r.missing.slice(0, 50) } : {}), ...(Object.keys(via).length ? { via } : {}) });
   if (r.missing.length) toast(missingText(r.missing), 5000);
   return true;
 }
@@ -979,6 +988,10 @@ function viewOrder() {
     if (startOrder(fromLink)) return;
   }
   const text = store.d.ui.orderText || '';
+  // 出題リストで解いた分があれば、途中でも前回でも「かおりに送る」を出す（v1.32.0）
+  const cur = store.d.session && store.d.session.mode === 'order' && kaoriText(store.d.session) ? store.d.session : null;
+  const last = !cur && store.d.lastSession && store.d.lastSession.mode === 'order' && kaoriText(store.d.lastSession) ? store.d.lastSession : null;
+  const sent = cur ? { s: cur, live: true } : last ? { s: last, live: false } : null;
   app().innerHTML = `${topbar('出題リスト')}
     <p class="lead">かおりが出す番号の並びを貼ると、その順に 1 問ずつ出します。解き終わると次へ進みます。</p>
     <textarea class="ordertext" data-act="otext" rows="4" autocomplete="off" spellcheck="false"
@@ -987,7 +1000,8 @@ function viewOrder() {
     <button class="btn primary block" data-act="ostart">${I.resume}この順で解く</button>
     <div style="height:8px"></div>
     <button class="btn block" data-act="olink">${I.list}この並びのリンクをコピー</button>
-    <p class="lead small">番号は 理論 T・電力 E・機械 M・法規 L ＋ 数字（T64 も T064 と同じ）。区切りは空白・改行・カンマどれでも。「T064（R5上 問3）」のような書き添えは読みとばします。</p>`;
+    <p class="lead small">番号は 理論 T・電力 E・機械 M・法規 L ＋ 数字（T64 も T064 と同じ）。区切りは空白・改行・カンマどれでも。「T064（R5上 問3）」のような書き添えは読みとばします。</p>
+    ${sent ? `<div style="height:8px"></div><button class="btn block" data-act="okaori">${I.list}${sent.live ? '解いたところまでをかおりに送る' : '前回の結果をかおりに送る'}</button><div id="kaori-out"></div>` : ''}`;
   const box = $('[data-act="otext"]');
   const preview = () => {
     const r = parseOrder(box.value);
@@ -1004,6 +1018,7 @@ function viewOrder() {
   preview();
   if (!box.value.trim()) { $('[data-act="ostart"]').disabled = true; $('[data-act="olink"]').disabled = true; }
   $('[data-act="ostart"]').addEventListener('click', () => startOrder(box.value));
+  $('[data-act="okaori"]')?.addEventListener('click', () => copyKaori(sent.s, $('#kaori-out'), { partial: sent.live }));
   $('[data-act="olink"]').addEventListener('click', async () => {
     const r = parseOrder(box.value);
     if (!r.ids.length) return;
@@ -1048,10 +1063,23 @@ function ensureCur(s) {
       picks: q.blanks.map(() => null),
       graded: false,
       active: 0, // 最初から1つ目の空欄の選択肢を出す
+      spent: 0, since: Date.now(), // かかった時間（画面に出ていたあいだだけ数える。v1.32.0）
     };
     store.save();
   }
   return q;
+}
+
+/* かかった時間（v1.32.0）：問題を開いてから採点するまで、画面に出ていたあいだだけ数える。
+   別のアプリに切り替えた・ホームに戻ったあいだは止める（spent に足して since を消す）。 */
+function curPause(c) {
+  if (!c || c.graded || !c.since) return;
+  c.spent = (Number(c.spent) || 0) + Math.max(0, Date.now() - c.since);
+  c.since = null;
+}
+function curResume(c) {
+  if (!c || c.graded || c.since) return;
+  c.since = Date.now();
 }
 
 function viewPlay() {
@@ -1061,6 +1089,7 @@ function viewPlay() {
   const q = ensureCur(s);
   if (!q) { finishSession(); return; }
   const c = s.cur;
+  curResume(c);
   const multi = q.blanks.length > 1;
   const labels = q.blanks.map((b, i) => (b.label != null ? String(b.label) : String(i + 1)));
   const counter = s.endless
@@ -1494,6 +1523,8 @@ function grade(q) {
   const s = store.d.session;
   const c = s.cur;
   if (c.graded || c.picks.some((p) => p === null)) return;
+  curPause(c);
+  const sec = Math.round((Number(c.spent) || 0) / 1000);
   c.results = q.blanks.map((b, i) => c.picks[i] === b.answer);
   const ok = c.results.every(Boolean);
   const p = store.d.progress[q.id] || { n: 0, ok: 0, streak: 0, weak: false };
@@ -1519,7 +1550,12 @@ function grade(q) {
   if (!Array.isArray(store.d.history)) store.d.history = [];
   // no（過去問の番号）と qh（問題の指紋）も残す。パックが入れ替わっても、どの問題を解いた記録か後で確かめられるように
   // orders は画面に出した選択肢の並び（空欄ごとに、画面のア・イ・ウ…の位置に来た元の選択肢番号、0 始まり。v1.30.0）
-  store.d.history.push({ id: q.id, ...(q.no ? { no: q.no } : {}), qh: questionHash(q), at: p.at, ok, picks: c.picks.slice(), results: c.results.slice(), ...(validOrders(c.orders, q) ? { orders: c.orders.map((o) => o.slice()) } : {}), mode: s.mode, subject: q.subject, device: deviceId() });
+  // sec はかかった時間（秒、v1.32.0）。via は出題リストに別名の番号で書かれていたときのその番号（v1.32.0）
+  const via = s.via && typeof s.via[q.id] === 'string' && s.via[q.id] !== q.no ? s.via[q.id] : '';
+  store.d.history.push({ id: q.id, ...(q.no ? { no: q.no } : {}), qh: questionHash(q), at: p.at, ok, picks: c.picks.slice(), results: c.results.slice(), ...(validOrders(c.orders, q) ? { orders: c.orders.map((o) => o.slice()) } : {}), ...(sec > 0 ? { sec } : {}), ...(via ? { via } : {}), mode: s.mode, subject: q.subject, device: deviceId() });
+  // この演習で解いた分（「かおりに送る」のまとめに使う）
+  if (!Array.isArray(s.log)) s.log = [];
+  s.log.push({ id: q.id, at: p.at });
   s.stats.n += 1;
   if (ok) s.stats.ok += 1;
   c.graded = true;
@@ -1566,7 +1602,8 @@ function nextQuestion() {
 function finishSession() {
   const s = store.d.session;
   if (s) {
-    store.d.lastSession = { mode: s.mode, subject: s.subject, kind: s.kind || 'all', title: s.title, queue: s.queue, stats: s.stats };
+    store.d.lastSession = { mode: s.mode, subject: s.subject, kind: s.kind || 'all', title: s.title, queue: s.queue, stats: s.stats,
+      startedAt: s.startedAt, endedAt: Date.now(), log: Array.isArray(s.log) ? s.log : [], added: Array.isArray(s.added) ? s.added : [] };
     store.d.session = null;
     store.save();
   }
@@ -1577,21 +1614,124 @@ function viewDone() {
   const l = store.d.lastSession;
   if (!l) { go('#/'); return; }
   const weakN = weakQ().length;
+  const canSend = !!kaoriText(l);
   app().innerHTML = `${topbar('おつかれさまでした')}
     <div class="done">
       <p>${esc(l.title)} の演習が終わりました</p>
       ${l.stats.n ? `<div class="ring">${l.stats.ok} / ${l.stats.n}</div>
       <p>正答率 ${pct(l.stats.ok, l.stats.n)}%</p>` : '<p>最後の問題まで確認しました</p>'}
       <div class="btns">
-        <button class="btn primary" data-act="again">${I.resume}同じ問題をもう一度</button>
+        ${canSend ? `<button class="btn primary" data-act="kaori">${I.list}かおりに送る（結果をコピー）</button>` : ''}
+        <button class="btn ${canSend ? '' : 'primary'}" data-act="again">${I.resume}同じ問題をもう一度</button>
         ${weakN ? `<a class="btn" href="#/weak">${I.target}苦手克服へ（${weakN}問）</a>` : ''}
         <a class="btn" href="#/">トップへ戻る</a>
       </div>
+      ${canSend ? '<p class="lead small">番号・選んだ答え・正誤・△・かかった時間をまとめてコピーします。かおりのチャットに貼ってください。</p><div id="kaori-out"></div>' : ''}
     </div>`;
+  $('[data-act="kaori"]')?.addEventListener('click', () => copyKaori(l, $('#kaori-out')));
   $('[data-act="again"]').addEventListener('click', () => {
     const ids = l.queue.map(canonId).filter((id) => store.d.questions[id] && !isHiddenQ(store.d.questions[id]));
     startSession(l.mode, l.mode === 'random' ? shuffle(ids) : ids, 0, l.subject, l.kind || 'all');
   });
+}
+
+/* 「かおりに送る」（v1.32.0）
+   解き終わった結果を、かおり（解説する役の Claude）のチャットに貼る文にまとめてコピーする。外へは何も送らない。
+   中身：問題の番号と回・正誤（○・△・×）・かかった時間・選んだ答えと正解（元の過去問の選択肢番号）。
+   出題リストに別名の番号で書かれていた問題は、その番号を先に出して代表の番号を添える。 */
+function fmtSec(sec) {
+  sec = Math.round(Number(sec) || 0);
+  if (sec <= 0) return '';
+  const h = Math.floor(sec / 3600); const m = Math.floor((sec % 3600) / 60); const r = sec % 60;
+  if (h) return `${h}時間${m}分`;
+  return m ? `${m}分${String(r).padStart(2, '0')}秒` : `${r}秒`;
+}
+function kaoriChoice(b, i, subject) {
+  if (!Number.isInteger(i) || !b || !Array.isArray(b.choices)) return '—';
+  const raw = b.choices[i];
+  let t = isSvg(raw) ? '（図）' : String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+  if (t.length > 40) t = `${t.slice(0, 40)}…`;
+  return `${origMark(subject, i)}${t ? ` ${t}` : ''}`;
+}
+function kaoriName(h, q) {
+  const src = dupTable().src || {};
+  const no = (q && q.no) || h.no || '';
+  const label = q ? srcLabel(q) : (no ? `${no}${src[no] ? `（${src[no]}）` : ''}` : h.id);
+  const named = !no && q && label !== q.id ? `${q.id}（${label}）` : label;
+  if (h.via && h.via !== no && h.via !== h.id) return `${h.via}${src[h.via] ? `（${src[h.via]}）` : ''}　※${named} と同じ問題`;
+  return named;
+}
+const kaoriMark = (h) => (h.ok ? (h.unsure ? '△' : '○') : '×');
+// sess：今の演習（store.d.session）か、終わった演習（store.d.lastSession）。解いた問題が無ければ ''
+function kaoriText(sess, { partial = false } = {}) {
+  if (!sess || !Array.isArray(sess.log) || !sess.log.length) return '';
+  const hist = Array.isArray(store.d.history) ? store.d.history : [];
+  const byKey = new Map(hist.map((h) => [`${h.id}|${h.at}`, h]));
+  const tries = sess.log.map((l) => byKey.get(`${l.id}|${l.at}`) || byKey.get(`${canonId(l.id)}|${l.at}`)).filter(Boolean);
+  if (!tries.length) return '';
+  const groups = new Map(); // 問題ごと（初めて解いた順）。前へで解き直した分も同じ問題にまとめる
+  tries.forEach((h) => { if (!groups.has(h.id)) groups.set(h.id, []); groups.get(h.id).push(h); });
+  const added = new Set(Array.isArray(sess.added) ? sess.added : []);
+  let ok = 0; let unsure = 0; let total = 0;
+  const lines = [];
+  [...groups.values()].forEach((g, k) => {
+    const h = g[g.length - 1]; // 最後に解いたもの
+    const q = store.d.questions[h.id];
+    if (h.ok) { ok += 1; if (h.unsure) unsure += 1; }
+    if (Number.isFinite(h.sec)) total += h.sec;
+    const t = fmtSec(h.sec);
+    const retry = g.length > 1 ? `　（${g.map((x, i) => `${i + 1}回目 ${kaoriMark(x)}`).join(' → ')}）` : '';
+    lines.push(`${k + 1}. ${kaoriName(h, q)}${added.has(h.id) ? '［類題で追加］' : ''}　${kaoriMark(h)}${t ? `　${t}` : ''}${retry}`);
+    if (!q || !Array.isArray(q.blanks)) return;
+    const picks = Array.isArray(h.picks) ? h.picks : [];
+    if (q.blanks.length === 1) {
+      const b = q.blanks[0];
+      if (!h.ok) lines.push(`   選んだ ${kaoriChoice(b, picks[0], q.subject)}`, `   正解　 ${kaoriChoice(b, b.answer, q.subject)}`);
+      else if (h.unsure) lines.push(`   選んだ ${kaoriChoice(b, picks[0], q.subject)}`);
+      return;
+    }
+    if (h.ok && !h.unsure) return;
+    q.blanks.forEach((b, bi) => {
+      const lab = b.label != null ? String(b.label) : String(bi + 1);
+      const right = picks[bi] === b.answer;
+      if (right) lines.push(`   (${lab}) ○ ${kaoriChoice(b, picks[bi], q.subject)}`);
+      else lines.push(`   (${lab}) × 選んだ ${kaoriChoice(b, picks[bi], q.subject)} ／ 正解 ${kaoriChoice(b, b.answer, q.subject)}`);
+    });
+  });
+  const n = groups.size;
+  const solved = new Set(groups.keys());
+  const left = (Array.isArray(sess.queue) ? sess.queue : []).map(canonId).filter((id, i, a) => !solved.has(id) && a.indexOf(id) === i && store.d.questions[id]);
+  const nameOf = (id) => { const q = store.d.questions[id]; const v = sess.via && sess.via[id]; return v || (q && q.no) || id; };
+  const d = new Date(Number(sess.startedAt) || tries[0].at);
+  const when = `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const wrong = n - ok;
+  return [
+    `【電験ドリルの結果】${sess.title || '演習'}　${when}${partial ? '（途中まで）' : ''}`,
+    `${n}問中 ${ok}問正解${unsure ? `（うち△ ${unsure}）` : ''}${wrong ? `・× ${wrong}` : ''}${total ? `　合計 ${fmtSec(total)}` : ''}`,
+    '○正解　△正解だけど自信なし　×不正解。選択肢の番号は元の過去問の番号（画面のア・イ…ではない）',
+    '',
+    ...lines,
+    ...(left.length ? ['', `まだ解いていない：${left.map(nameOf).join(' ')}`] : []),
+    '',
+    wrong || unsure ? '× と △ の問題の解説をお願い。' : '全部 ○ でした。解説や次の問題をお願い。',
+  ].join('\n');
+}
+async function copyKaori(sess, outEl, opts) {
+  const text = kaoriText(sess, opts);
+  if (!text) { toast('まだ解いた問題がありません'); return; }
+  try {
+    if (!navigator.clipboard) throw new Error('no clipboard');
+    await navigator.clipboard.writeText(text);
+    toast('コピーしました。かおりのチャットに貼ってね');
+    if (outEl) outEl.innerHTML = '';
+  } catch (e) {
+    // コピーできない端末では、文を出して選んでおく（長押しでコピー）
+    if (outEl) {
+      outEl.innerHTML = `<textarea class="ordertext kaori-text" rows="10" readonly aria-label="かおりに送る文">${esc(text)}</textarea>`;
+      const ta = outEl.querySelector('textarea'); ta.focus(); ta.select();
+      toast('自動でコピーできませんでした。出てきた文を長押ししてコピーしてね', 5000);
+    } else window.prompt('この文をコピーしてかおりに貼ってね', text);
+  }
 }
 
 /* =========================================================
@@ -2198,6 +2338,7 @@ function answersOnly(list) {
     results: Array.isArray(h.results) ? h.results.slice() : [],
     ...(h.unsure ? { unsure: true } : {}), // 正解したが自信なし（△、v1.29.0）。ふつうの解答には付けない
     ...(h.via ? { via: h.via } : {}), // 別名の番号で解いた解答は、代表の番号に直して元の番号を残す（v1.31.0）
+    ...(Number.isFinite(h.sec) && h.sec > 0 ? { sec: h.sec } : {}), // かかった時間（秒、v1.32.0）
     ...shownFields(h), // 画面に出した選択肢の並び（v1.30.0）。v1.29.0 までの解答には無い
     mode: h.mode, subject: h.subject, device: h.device || device, // 別の端末から取り込んだ解答はその端末の印のまま
   }));
@@ -2232,6 +2373,7 @@ function applyImported(remote) {
       ...(h.unsure && h.ok ? { unsure: true } : {}),
       ...(isOrders(h.orders) ? { orders: h.orders.map((o) => o.slice()) } : {}),
       ...(typeof h.via === 'string' && h.via ? { via: h.via } : {}),
+      ...(Number.isFinite(h.sec) && h.sec > 0 ? { sec: Math.round(h.sec) } : {}),
       mode: h.mode, subject: h.subject, device: h.device || '', got,
     });
   });
@@ -2498,6 +2640,7 @@ const routes = {
 function render() {
   app().style.paddingBottom = '';
   const r = location.hash.replace(/^#\/?/, '').split('?')[0];
+  if (r !== 'play' && store.d) curPause(store.d.session && store.d.session.cur); // 問題の画面を離れたら時間を止める
   (routes[r] || viewHome)();
   if (r !== 'resume' && r !== 'calcplay') window.scrollTo(0, 0);
 }
