@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.30.0';
+const APP_VERSION = '1.31.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -262,7 +262,7 @@ const isKotan = (q) => /^kt-/.test(String(q.id || '')) || /^工担/.test(String(
 const isHiddenQ = (q) => !!q && !store.d.ui.showKotan && isKotan(q);
 function allQ(subject = 'all', kind = 'all') {
   return Object.values(store.d.questions)
-    .filter((q) => !isHiddenQ(q))
+    .filter((q) => !isHiddenQ(q) && !isAliasQ(q))
     .filter((q) => (subject === 'all' || q.subject === subject) && (kind === 'all' || kindOf(q) === kind))
     .sort(compareQ);
 }
@@ -288,6 +288,164 @@ function weakQ(subject = 'all', kind = 'all') { return allQ(subject, kind).filte
 const isRedo = (id) => { const p = store.d.progress[id]; return !!p && (p.last === 'ng' || (p.last === 'ok' && !!p.unsure)); };
 function redoQ(subject = 'all') { return allQ(subject, 'past').filter((q) => isRedo(q.id)); }
 function bmQ(subject = 'all', kind = 'all') { return allQ(subject, kind).filter((q) => isBm(q.id)); }
+/* ---------------- 過去問の重複（v1.31.0） ----------------
+   dups.js の DUPS（tools/dedup.py が作る。番号と回だけで、問題文は入っていない）を使う。
+   - 完全一致：一番古い番号を代表にし、ほかの番号は代表の別名。別名の問題は消さずに残すが、一覧・苦手・ランダムなどには出さない。
+     別名の番号で探しても、出題リストに書いても、代表が出る。番号は振り直さない。
+     代表が取り込まれていない端末では、取り込まれている中で一番古い番号が代表の代わりになる。
+   - 類題（数値違い・記述違い）：まとめずに、問題画面から互いに飛べるようにする。
+   - 別名の番号で解いた記録（回答履歴・正誤・ブックマーク）は代表にまとめる。履歴には元の番号を via に残す。 */
+const DUP_KIND = { num: '数値違い', part: '記述違い' };
+let dupOverride = null; // テスト用（setDupTable）
+let dupCache = null;
+let qVersion = 0; // 問題を取り込むたびに上げる（重複の索引を作り直す合図）
+function dupTable() {
+  const t = dupOverride || (typeof DUPS === 'object' && DUPS ? DUPS : null);
+  return t || { same: {}, similar: [], src: {} };
+}
+function setDupTable(t) { dupOverride = t; dupCache = null; }
+function dupIndex() {
+  const qs = store.d.questions;
+  const n = qVersion;
+  if (dupCache && dupCache.qs === qs && dupCache.n === n && dupCache.t === dupTable()) return dupCache;
+  const t = dupTable();
+  const noToId = new Map();
+  Object.values(qs).forEach((q) => { if (q.no && !noToId.has(q.no)) noToId.set(q.no, q.id); });
+  const groupOf = new Map(); // 番号 → [代表, 別名…]（表のとおりの並び）
+  Object.entries(t.same || {}).forEach(([rep, al]) => { const g = [rep, ...[].concat(al || [])]; g.forEach((x) => groupOf.set(x, g)); });
+  const canonNo = new Map(); // 番号 → この端末での代表の番号（取り込まれている中で一番古いもの）
+  groupOf.forEach((g, x) => { const c = g.find((y) => noToId.has(y)); if (c) canonNo.set(x, c); });
+  const similar = new Map(); // 表の代表の番号 → [{ no, kind }]
+  (t.similar || []).forEach(([a, b, k]) => {
+    [[a, b], [b, a]].forEach(([x, y]) => { if (!similar.has(x)) similar.set(x, []); similar.get(x).push({ no: y, kind: k }); });
+  });
+  dupCache = { qs, n, t, noToId, groupOf, canonNo, similar, src: t.src || {} };
+  return dupCache;
+}
+// この問題の代表の問題（自分が代表なら自分）。重複表に無ければ自分
+function repQ(q) {
+  if (!q || !q.no) return q;
+  const ix = dupIndex();
+  const c = ix.canonNo.get(q.no);
+  if (!c || c === q.no) return q;
+  return store.d.questions[ix.noToId.get(c)] || q;
+}
+function isAliasQ(q) { return !!q && !!q.no && repQ(q) !== q; }
+function canonId(id) { const q = store.d.questions[id]; return q ? repQ(q).id : id; }
+// 番号 → この端末での代表の問題 id（無ければ null）
+function canonIdOfNo(no) { const ix = dupIndex(); const c = ix.canonNo.get(no) || no; return ix.noToId.get(c) || null; }
+// 代表に、同じ問題の別名の番号（表のとおり、取り込んでいないものも含む）
+function aliasNos(q) {
+  if (!q || !q.no) return [];
+  const g = dupIndex().groupOf.get(q.no);
+  return g ? g.filter((x) => x !== q.no) : [];
+}
+// 同じ問題として取り込まれている問題の id（自分も含む）。途中式のつながりを探すのに使う
+function dupMemberIds(q) {
+  if (!q) return [];
+  const ix = dupIndex();
+  const g = q.no && ix.groupOf.get(q.no);
+  if (!g) return [q.id];
+  return [q.id, ...g.map((x) => ix.noToId.get(x)).filter((id) => id && id !== q.id)];
+}
+// 代表に出す重複の情報：出題回数・出た回・類題
+function dupInfo(q) {
+  if (!q || !q.no) return null;
+  const ix = dupIndex();
+  const g = ix.groupOf.get(q.no);
+  const examOf = (no) => {
+    if (ix.src[no]) return ix.src[no];
+    const x = store.d.questions[ix.noToId.get(no)];
+    const m = x && String(x.source || '').match(/[（(]([^（）()]+)[）)]\s*$/);
+    return m ? m[1] : '';
+  };
+  const exams = (g || [q.no]).map((no) => ({ no, exam: examOf(no) }));
+  const sims = [];
+  const seen = new Set();
+  (g || [q.no]).forEach((no) => (ix.similar.get(no) || []).forEach((s) => {
+    const id = canonIdOfNo(s.no);
+    const key = id || s.no;
+    if (seen.has(key) || id === q.id) return;
+    seen.add(key);
+    const tq = id ? store.d.questions[id] : null;
+    sims.push({ no: tq && tq.no ? tq.no : s.no, id, kind: s.kind, exam: tq ? examOf(tq.no) : examOf(s.no) });
+  }));
+  if (!g && !sims.length) return null;
+  return { times: exams.length, same: !!g, exams, sims };
+}
+function dupBadgeHTML(q) {
+  const n = aliasNos(q).length;
+  return n ? `<span class="times" title="同じ問題が ${n + 1} 回出ています">${n + 1}回出題</span>` : '';
+}
+function dupHTML(q) {
+  const d = dupInfo(q);
+  if (!d) return '';
+  const examsText = d.exams.map((e) => `${e.exam ? esc(e.exam) : ''}<small>${esc(e.no)}</small>`).join('・');
+  const sameLine = d.same
+    ? `<p><span class="dk same">完全一致</span><b>${d.times}回出題</b>　${examsText}</p>`
+    : '';
+  const simLine = d.sims.length
+    ? `<p><span class="dk sim">類題</span>${d.sims.map((s) => (s.id
+      ? `<button class="simlink" data-act="similar" data-id="${esc(s.id)}">${esc(s.no)}${s.exam ? `（${esc(s.exam)}）` : ''}<small>${esc(DUP_KIND[s.kind] || '')}</small></button>`
+      : `<span class="simlink off">${esc(s.no)}${s.exam ? `（${esc(s.exam)}）` : ''}<small>${esc(DUP_KIND[s.kind] || '')}・未取り込み</small></span>`)).join('')}</p>`
+    : '';
+  return `<div class="dupinfo">${sameLine}${simLine}</div>`;
+}
+// 類題を「次の問題」として今の演習に差し込む（今の並びはそのまま）
+function queueSimilar(id) {
+  const s = store.d.session;
+  const q = store.d.questions[id];
+  if (!s || !q) return;
+  s.queue = [...s.queue.slice(0, s.pos + 1), id, ...s.queue.slice(s.pos + 1)];
+  store.save();
+  toast(`${q.no || srcLabel(q)} を次に出します`);
+  render();
+}
+// 正誤の記録を 1 つにまとめる（a が代表、b が別名）。新しく解いたほうの連続正解・最後の正誤を使う
+function mergeProg(a, b) {
+  if (!a) return Object.assign({}, b);
+  const [old, neu] = (Number(a.at) || 0) >= (Number(b.at) || 0) ? [b, a] : [a, b];
+  const p = { n: (a.n || 0) + (b.n || 0), ok: (a.ok || 0) + (b.ok || 0), streak: neu.streak || 0 };
+  p.weak = !!neu.weak || (!!old.weak && p.streak < CLEAR_STREAK);
+  if (neu.last || old.last) p.last = neu.last || old.last;
+  if (neu.at || old.at) p.at = neu.at || old.at;
+  p.unsure = !!(p.last === 'ok' && (neu.last ? neu.unsure : old.unsure));
+  return p;
+}
+// 回答 1 件を代表の番号に直す（別名で解いた記録なら新しいものを返す。そうでなければそのまま）
+function canonAnswer(h) {
+  if (!h || typeof h.id !== 'string') return h;
+  const q = store.d.questions[h.id];
+  let rid = q ? canonId(h.id) : null;
+  if (!q && typeof h.no === 'string') rid = canonIdOfNo(h.no); // この端末に別名の問題が無くても、番号で代表に寄せる
+  if (!rid || rid === h.id) return h;
+  const r = store.d.questions[rid];
+  return Object.assign({}, h, { id: rid, ...(r && r.no ? { no: r.no } : {}), via: h.via || h.no || (q && q.no) || h.id });
+}
+// 別名で解いた記録を代表にまとめる。何度呼んでも同じ。変わったら true
+function foldAliases() {
+  const d = store.d;
+  const map = new Map();
+  Object.values(d.questions).forEach((q) => { if (q.no) { const r = repQ(q); if (r !== q) map.set(q.id, r.id); } });
+  let changed = false;
+  if (Array.isArray(d.history)) {
+    d.history = d.history.map((h) => { const c = canonAnswer(h); if (c !== h) changed = true; return c; });
+  }
+  map.forEach((rid, aid) => {
+    if (d.progress[aid]) { d.progress[rid] = mergeProg(d.progress[rid], d.progress[aid]); delete d.progress[aid]; changed = true; }
+    if (d.bookmarks.includes(aid)) {
+      d.bookmarks = d.bookmarks.filter((x) => x !== aid);
+      if (!d.bookmarks.includes(rid)) d.bookmarks.push(rid);
+      changed = true;
+    }
+  });
+  [d.session, d.lastSession].forEach((s) => {
+    if (s && Array.isArray(s.queue) && s.queue.some((id) => map.has(id))) { s.queue = s.queue.map((id) => map.get(id) || id); changed = true; }
+  });
+  if (changed) store.save();
+  return changed;
+}
+
 function subjectsPresent(list) {
   const set = new Set(list.map((q) => q.subject));
   return [...set].sort((a, b) => subjectRank(a) - subjectRank(b) || a.localeCompare(b, 'ja'));
@@ -455,7 +613,7 @@ function statusOf(id) {
   if (p.last === 'ok' && p.unsure) return ['unsure', '△'];
   return p.last === 'ok' ? ['ok', '○'] : ['ng', '×'];
 }
-function rowsHTML(list, { grouped = true } = {}) {
+function rowsHTML(list, { grouped = true, via = null } = {}) {
   let html = '';
   let curGroup = null;
   let open = false;
@@ -470,7 +628,8 @@ function rowsHTML(list, { grouped = true } = {}) {
     html += `<li><button class="qrow" data-act="open" data-id="${esc(q.id)}">
       <span class="st ${cls}" aria-hidden="true">${mark}</span>
       <span class="body">
-        <span class="src">${esc(srcLabel(q))}${isWeak(q.id) ? '<span class="weak">苦手</span>' : ''}</span>
+        <span class="src">${esc(srcLabel(q))}${dupBadgeHTML(q)}${isWeak(q.id) ? '<span class="weak">苦手</span>' : ''}</span>
+        ${via && via.get(q.id) ? `<span class="via">${esc(via.get(q.id))} と同じ問題</span>` : ''}
         <span class="snip">${esc(plainSnippet(q))}</span>
       </span>
       ${isBm(q.id) ? `<span class="bm" aria-label="ブックマーク済み">${I.star}</span>` : ''}
@@ -581,13 +740,26 @@ function normKey(v) { return String(v || '').normalize('NFKC').toUpperCase().rep
 function searchKeys(q) {
   let k = searchKeyCache.get(q);
   if (!k) {
-    k = { exact: [q.no, q.source, srcLabel(q), q.id].filter(Boolean).map(normKey),
-      any: normKey(`${q.no || ''}|${srcLabel(q)}|${q.id}|${q.unit || ''}|${q.text}`) };
+    // 完全一致の別名（T203 など）とその回（R5上 問5）でも代表が見つかるように（v1.31.0）
+    const al = aliasNos(q);
+    const src = dupTable().src || {};
+    const alKeys = al.flatMap((no) => [no, src[no] ? `${no}（${src[no]}）` : '', src[no] || '']).filter(Boolean);
+    k = { exact: [q.no, q.source, srcLabel(q), q.id, ...alKeys].filter(Boolean).map(normKey),
+      any: normKey(`${q.no || ''}|${srcLabel(q)}|${q.id}|${q.unit || ''}|${alKeys.join('|')}|${q.text}`), al };
     searchKeyCache.set(q, k);
   }
   return k;
 }
 const noNum = (q) => { const m = String(q.no || '').match(/^[TEML](\d{3})$/); return m ? Number(m[1]) : null; };
+const numOf = (no) => { const m = String(no || '').match(/^[TEML](\d{3})$/); return m ? Number(m[1]) : null; };
+// 検索で、代表ではなく別名の番号に当たったとき、その番号（一覧に「T203 と同じ問題」と出す）
+function viaAlias(q, k, n) {
+  const al = searchKeys(q).al || [];
+  if (n != null) return noNum(q) === n ? '' : (al.find((no) => numOf(no) === n) || '');
+  if (searchKeys(q).exact.slice(0, 4).includes(k)) return '';
+  const src = dupTable().src || {};
+  return al.find((no) => normKey(no) === k || k.startsWith(normKey(no)) || (src[no] && normKey(src[no]) === k)) || '';
+}
 function searchQ(query) {
   let k = normKey(query);
   if (!k) return null;
@@ -596,15 +768,17 @@ function searchQ(query) {
   const all = allQ();
   if (/^\d+$/.test(k)) {
     const n = Number(k);
-    const top = n >= 1 && n <= 999 ? all.filter((q) => noNum(q) === n) : [];
+    const top = n >= 1 && n <= 999 ? all.filter((q) => noNum(q) === n || (searchKeys(q).al || []).some((no) => numOf(no) === n)) : [];
     const seen = new Set(top.map((q) => q.id));
     const exact = all.filter((q) => !seen.has(q.id) && searchKeys(q).exact.includes(k));
     exact.forEach((q) => seen.add(q.id));
     const rest = all.filter((q) => !seen.has(q.id) && searchKeys(q).any.includes(k));
-    return Object.assign([...top, ...exact, ...rest], { top: top.length, num: n });
+    const list = [...top, ...exact, ...rest];
+    return Object.assign(list, { top: top.length, num: n, via: new Map(top.map((q) => [q.id, viaAlias(q, k, n)]).filter((x) => x[1])) });
   }
   const exact = all.filter((q) => searchKeys(q).exact.includes(k));
-  return Object.assign(exact.length ? exact : all.filter((q) => searchKeys(q).any.includes(k)), { top: 0 });
+  const list = exact.length ? exact : all.filter((q) => searchKeys(q).any.includes(k));
+  return Object.assign(list, { top: 0, via: new Map(exact.map((q) => [q.id, viaAlias(q, k, null)]).filter((x) => x[1])) });
 }
 
 function viewList() {
@@ -645,8 +819,8 @@ function listBody() {
       : `${hits.length}件見つかりました。タップした問題から、この並び順で出題します。`;
     // 番号が合う問題は見出しを分けて先頭に置く（あとに続く問題の単元の見出しと混ざらないように）
     const rows = top && hits.length > top
-      ? `<h2 class="group-h" data-top="1">番号が ${hits.num} の問題</h2>${rowsHTML(hits.slice(0, top), { grouped: false })}${rowsHTML(hits.slice(top))}`
-      : rowsHTML(hits);
+      ? `<h2 class="group-h" data-top="1">番号が ${hits.num} の問題</h2>${rowsHTML(hits.slice(0, top), { grouped: false, via: hits.via })}${rowsHTML(hits.slice(top))}`
+      : rowsHTML(hits, { via: hits.via });
     body.innerHTML = hits.length
       ? `<p class="lead">${lead}</p>${rows}`
       : '<div class="empty">見つかりません。番号（T005、数字だけでも）や出典（理論 1）で探せます。</div>';
@@ -734,23 +908,31 @@ function orderIndex() {
     if (q.no) { const k = normKey(q.no); if (!byNo.has(k)) byNo.set(k, q.id); }
     byId.set(normKey(q.id), q.id);
   });
-  return { byNo, byId };
+  // 完全一致の別名の番号・id は代表を出す（v1.31.0）。取り込んでいない別名の番号でも代表が出る
+  const alias = new Map();
+  allQ().forEach((q) => aliasNos(q).forEach((no) => {
+    const k = normKey(no);
+    if (!byNo.has(k)) { byNo.set(k, q.id); alias.set(k, q.no); }
+    const a = store.d.questions[dupIndex().noToId.get(no)];
+    if (a && !byId.has(normKey(a.id))) { byId.set(normKey(a.id), q.id); alias.set(normKey(a.id), q.no); }
+  }));
+  return { byNo, byId, alias };
 }
 // テキスト → { ids: 出題順の id, items: [{ tok, id }], missing: [見つからない番号] }
 function parseOrder(text) {
-  const { byNo, byId } = orderIndex();
+  const { byNo, byId, alias } = orderIndex();
   const items = []; const missing = [];
   const pushNo = (L, d) => {
     const key = L + String(Number(d)).padStart(3, '0');
     const id = byNo.get(key);
-    if (id) items.push({ tok: key, id }); else missing.push(key);
+    if (id) items.push({ tok: alias.has(key) ? `${key}→${alias.get(key)}` : key, id }); else missing.push(key);
   };
   String(text || '').normalize('NFKC').split(ORDER_SPLIT).forEach((raw) => {
     const t = normKey(raw).replace(/[:：.．!！?？*＊#＃。]+/g, '');
     if (!t) return;
     const m = t.match(/^([TEML])0*(\d{1,3})$/);
     if (m) { pushNo(m[1], m[2]); return; }
-    if (byId.has(t)) { items.push({ tok: raw.trim(), id: byId.get(t) }); return; }
+    if (byId.has(t)) { items.push({ tok: alias.has(t) ? `${raw.trim()}→${alias.get(t)}` : raw.trim(), id: byId.get(t) }); return; }
     if (byNo.has(t)) { items.push({ tok: raw.trim(), id: byNo.get(t) }); return; }
     if (/^\d+$/.test(t)) return; // 「1.」「2)」のような箇条書きの番号
     const inner = [...t.matchAll(/(?:^|[^A-Z])([TEML])(\d{1,3})(?!\d)/g)];
@@ -855,6 +1037,8 @@ function ensureCur(s) {
   let guard = 0;
   while (s.pos < s.queue.length && (!store.d.questions[s.queue[s.pos]] || isHiddenQ(store.d.questions[s.queue[s.pos]])) && guard++ < 10000) s.pos++;
   if (s.pos >= s.queue.length) return null;
+  // 前の版で積んだ並び・ブックマークなどに別名が残っていたら代表を出す（v1.31.0）
+  if (canonId(s.queue[s.pos]) !== s.queue[s.pos]) { s.queue[s.pos] = canonId(s.queue[s.pos]); store.save(); }
   const id = s.queue[s.pos];
   const q = store.d.questions[id];
   if (!s.cur || s.cur.id !== id || !Array.isArray(s.cur.picks) || s.cur.picks.length !== q.blanks.length) {
@@ -1007,6 +1191,7 @@ function viewPlay() {
       <span>${esc(srcLabel(q))}</span>
       ${isWeak(q.id) ? '<span class="tag weak">苦手</span>' : ''}
     </div>
+    ${dupHTML(q)}
     ${s.mode === 'order' && Array.isArray(s.missing) && s.missing.length && !s.count ? `<p class="lead warn order-miss">${esc(missingText(s.missing))}</p>` : ''}
     ${!direct && !c.graded && c.active == null && !c.picks.some((p) => p !== null) ? '<p class="tap-hint">空欄をタップすると選択肢が出ます</p>' : ''}
     <article class="qtext">${textHTML}${figuresHTML(q.figures)}</article>
@@ -1251,6 +1436,7 @@ function viewInput(s, q, counter) {
       <span>${esc(srcLabel(q))}</span>
       ${isWeak(q.id) ? '<span class="tag weak">苦手</span>' : ''}
     </div>
+    ${dupHTML(q)}
     <article class="qtext input">${textHTML}${figuresHTML(q.figures)}</article>
     ${typeof calcLinkHTML === 'function' ? calcLinkHTML(q) : ''}
     ${restHTML}
@@ -1403,7 +1589,7 @@ function viewDone() {
       </div>
     </div>`;
   $('[data-act="again"]').addEventListener('click', () => {
-    const ids = l.queue.filter((id) => store.d.questions[id] && !isHiddenQ(store.d.questions[id]));
+    const ids = l.queue.map(canonId).filter((id) => store.d.questions[id] && !isHiddenQ(store.d.questions[id]));
     startSession(l.mode, l.mode === 'random' ? shuffle(ids) : ids, 0, l.subject, l.kind || 'all');
   });
 }
@@ -1882,6 +2068,8 @@ function applyQuestions(list) {
     }
     store.d.questions[q.id] = clean;
   });
+  qVersion += 1;
+  foldAliases(); // 代表があとから入ったときも、別名で解いた記録を代表にまとめる（v1.31.0）
   return { added, updated, errors, bm: bmAdded };
 }
 
@@ -2009,6 +2197,7 @@ function answersOnly(list) {
     marks: (Array.isArray(h.picks) ? h.picks : []).map((i) => (Number.isInteger(i) ? origMark(h.subject, i) : null)),
     results: Array.isArray(h.results) ? h.results.slice() : [],
     ...(h.unsure ? { unsure: true } : {}), // 正解したが自信なし（△、v1.29.0）。ふつうの解答には付けない
+    ...(h.via ? { via: h.via } : {}), // 別名の番号で解いた解答は、代表の番号に直して元の番号を残す（v1.31.0）
     ...shownFields(h), // 画面に出した選択肢の並び（v1.30.0）。v1.29.0 までの解答には無い
     mode: h.mode, subject: h.subject, device: h.device || device, // 別の端末から取り込んだ解答はその端末の印のまま
   }));
@@ -2018,7 +2207,7 @@ function answersOnly(list) {
 function mergeAnswers(remote, local, keep) {
   const key = (h) => `${h.id}|${h.at}`;
   const m = new Map();
-  (Array.isArray(remote) ? remote : []).forEach((h) => { if (h && h.id && Number.isFinite(h.at) && keep(h)) m.set(key(h), h); });
+  (Array.isArray(remote) ? remote : []).forEach((h) => { h = canonAnswer(h); if (h && h.id && Number.isFinite(h.at) && keep(h)) m.set(key(h), h); });
   local.forEach((h) => m.set(key(h), h));
   return [...m.values()].sort((a, b) => a.at - b.at);
 }
@@ -2032,6 +2221,7 @@ function applyImported(remote) {
   const add = [];
   const got = Date.now(); // 取り込んだ時刻。「前回の書き出し以降」で、あとから届いたもう 1 台の分も拾うため
   (Array.isArray(remote) ? remote : []).forEach((h) => {
+    h = canonAnswer(h); // 別名で解いた解答は代表に直してから比べる（同じ解答を二重に数えない。v1.31.0）
     if (!h || typeof h.id !== 'string' || !Number.isFinite(h.at) || h.at <= cleared || have.has(key(h))) return;
     have.add(key(h));
     add.push({
@@ -2041,6 +2231,7 @@ function applyImported(remote) {
       results: Array.isArray(h.results) ? h.results.slice() : [],
       ...(h.unsure && h.ok ? { unsure: true } : {}),
       ...(isOrders(h.orders) ? { orders: h.orders.map((o) => o.slice()) } : {}),
+      ...(typeof h.via === 'string' && h.via ? { via: h.via } : {}),
       mode: h.mode, subject: h.subject, device: h.device || '', got,
     });
   });
@@ -2281,6 +2472,7 @@ async function restoreBackup(text) {
   const dev = store.d.ui.deviceId;
   store.d = normalize(data.data);
   if (dev) store.d.ui.deviceId = dev; // 別の端末のバックアップを読んでも、この端末の印はそのまま
+  foldAliases();
   store.touch('all');
   if (!(await store.flush())) return;
   toast('バックアップを読み込みました');
@@ -2319,6 +2511,7 @@ document.addEventListener('click', (e) => {
   else if (act === 'zoom') { if (!el.closest('.choice')) openZoom(el); }
   else if (act === 'prev') { prevQuestion(); }
   else if (act === 'to-calc') { if (typeof calcStart === 'function') calcStart(el.dataset.id, false, el.dataset.q); }
+  else if (act === 'similar') { queueSimilar(el.dataset.id); }
   else if (act === 'csubject') {
     store.d.ui.cardSubject = el.dataset.v; store.save(); render();
   } else if (act === 'mode') {
@@ -2353,6 +2546,7 @@ window.addEventListener('storage', (e) => { if (e.key === KEY && !store.db) { st
 
 async function boot() {
   await store.load();
+  foldAliases(); // 別名の番号で解いた記録を代表にまとめる（v1.31.0）
   render();
   try { localStorage.removeItem('denken3-drill:secret'); } catch (e) { /* 前の版のギャル先生の API キーを消す */ }
   if (store.migrated) toast('保存のしかたを新しくしました（データはそのまま引き継いでいます）');

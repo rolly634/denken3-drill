@@ -27,6 +27,7 @@ export KK_WORK=~/kakomon-work      # 作業フォルダ（既定）
 | `check.py` | できた回をアプリに入れて、途中式が最後まで計算できるか確かめる |
 | `look.py` | できた問題をアプリで開いてスクリーンショットを並べる |
 | `make_pack.py` | できた回をまとめパックにする（3.0MB ごとに自動で分ける） |
+| `dedup.py` | 過去問パックの重複（完全一致・数値違いの類題）を探して、アプリの重複表 `dups.js` を作る（番号と回だけ。問題文は入れない） |
 
 ## 1 回分の作り方
 
@@ -55,3 +56,14 @@ python3 tools/make_pack.py --extra "$KK_WORK/out/計算練習パック_オリジ
 ```
 
 `KK_WORK/pack/` にできたパックを Drive の `denken3-drill` フォルダに置き（古いパックは消す）、アプリの設定 → Google Drive から取り込む。
+
+## 重複表を作り直す（v1.31.0）
+
+新しい回を足したら、過去問パックをまとめて渡して重複表を作り直す。
+
+```sh
+python3 tools/dedup.py "$KK_WORK"/pack/*.json            # 一覧を見るだけ
+python3 tools/dedup.py --write "$KK_WORK"/pack/*.json    # dups.js を書き直す（これはリポジトリに入れてよい）
+```
+
+自動で決めきれないもの（言い回しを少し直しただけの問題など）は、`dedup.py` の `MERGE`・`SIMILAR`・`APART` に番号で書く。

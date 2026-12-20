@@ -38,9 +38,14 @@ function calcPartOf(t, qid) {
 }
 // 問題画面に出すボタン。途中式がない問題では何も出さない。
 function calcLinkHTML(q) {
-  const list = q ? calcForQuestion(q.id) : [];
+  if (!q) return '';
+  // 自分につながる途中式が無ければ、完全一致の別名（同じ問題の別の回）の途中式を出す（v1.31.0）。
+  // 同じ途中式が回ごとに入っていることが多いので、並べるのは最初に見つかった 1 問分だけ
+  const members = typeof dupMemberIds === 'function' ? dupMemberIds(q) : [q.id];
+  let list = [];
+  for (const mid of members) { list = calcForQuestion(mid).map((t) => ({ t, mid })); if (list.length) break; }
   if (!list.length) return '';
-  return `<div class="to-calc"><span>詰まったら</span>${list.map((t) => `<button class="btn" data-act="to-calc" data-id="${esc(t.id)}" data-q="${esc(q.id)}">${I.calc}途中式で解く${calcPartOf(t, q.id)}<small>${t.steps.length}段</small></button>`).join('')}</div>`;
+  return `<div class="to-calc"><span>詰まったら</span>${list.map(({ t, mid }) => `<button class="btn" data-act="to-calc" data-id="${esc(t.id)}" data-q="${esc(q.id)}">${I.calc}途中式で解く${calcPartOf(t, mid)}<small>${t.steps.length}段</small></button>`).join('')}</div>`;
 }
 // 問題画面から開いた途中式なら、その問題（いまの演習）に戻れる
 function calcBackToPlay(L) {
