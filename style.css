@@ -178,6 +178,7 @@ li:first-child > .qrow { border-top: 0; }
 .qrow .src { font-size: 12px; color: var(--ink-3); }
 .qrow .src .weak { color: var(--ng); font-weight: 700; margin-left: 6px; }
 .qrow .src .times { color: var(--accent); font-weight: 700; margin-left: 6px; }
+.qrow .src .rev { color: var(--warn); font-weight: 700; margin-left: 6px; }
 .qrow .via { display: block; font-size: 12px; color: var(--accent); }
 .qrow .snip { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 14px; line-height: 1.55; }
 .qrow .bm { color: var(--star); flex: none; }
@@ -197,6 +198,8 @@ li:first-child > .qrow { border-top: 0; }
 /* 過去問の重複（v1.31.0）：完全一致の出題回数・出た回、類題へのボタン */
 .dupinfo { margin: 0 0 10px; font-size: 13px; color: var(--ink-2); }
 .dupinfo p { margin: 0 0 6px; line-height: 1.7; }
+.revnote { margin: 0 0 10px; padding: 8px 10px; border-left: 3px solid var(--warn); background: var(--surface-2); border-radius: 6px; font-size: 13px; line-height: 1.7; color: var(--ink-2); }
+.revnote b { display: block; color: var(--warn); font-size: 12px; margin-bottom: 2px; }
 .dupinfo small { color: var(--ink-3); margin-left: 3px; font-size: 11.5px; }
 .dupinfo .dk { display: inline-block; padding: 0 8px; margin-right: 6px; border-radius: 99px; font-size: 12px; font-weight: 700; }
 .dupinfo .dk.same { background: var(--accent-soft); color: var(--accent); }

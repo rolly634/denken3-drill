@@ -20,7 +20,7 @@ dups.js に書くのは番号と回（「T203」「R5上 問5」）だけで、�
 import difflib, itertools, json, re, sys, unicodedata
 from collections import Counter
 
-# 目で見て決めたもの（番号だけ）。2026-12-20、電験 理論 T001〜T324・電力 E001〜E255 で確認。2026-12-25 に機械 M001〜M324 を足した
+# 目で見て決めたもの（番号だけ）。2026-12-20、電験 理論 T001〜T324・電力 E001〜E255 で確認。2026-12-25 に機械 M001〜M324、法規 L001〜L234 を足した
 MERGE = {  # 答えでない選択肢・問題文の言い回しを少し直しただけ
     ('E144', 'E178'), ('T191', 'T299'), ('T109', 'T308'), ('T064', 'T226'), ('E053', 'E154'),
     # 2026-12-25、機械 M001〜M324 で確認（真理値表・組合せ表の書き方の違い、ただし書きの追加、答えでない記述の手直し）
@@ -30,6 +30,9 @@ SIMILAR = {  # 例 ('E108', 'E175'): 'part'
     # 2026-12-25、機械：数値違い（2 進数の値・巻上の速さや出力・試験の数値）と、一部の空欄や小問が違う同じ題材の問題
     ('M086', 'M248'): 'num', ('M170', 'M243'): 'num', ('M243', 'M297'): 'num', ('M154', 'M245'): 'num', ('M154', 'M281'): 'num',
     ('M132', 'M313'): 'part', ('M117', 'M314'): 'part', ('M142', 'M214'): 'part',
+    # 2026-12-25、法規 L001〜L234：法改正で文言が変わった同じ問題（配電事業・蓄電所の追加）は、まとめずにつなぐ
+    ('L049', 'L157'): 'part', ('L053', 'L170'): 'part', ('L138', 'L228'): 'part',
+    ('L074', 'L202'): 'part', ('L082', 'L148'): 'part',  # 数値ではなく条文の言い回しが変わった
 }
 APART = set()
 
@@ -118,10 +121,13 @@ def classify(questions):
                 pairs[(a, b)] = 'num'  # 問題文・選択肢の形は同じで、数値か答えが違う
             elif shared_statements(A, B) >= 3:
                 pairs[(a, b)] = 'part'
+    # 渡したパックにない番号の組は使わない（科目の一部だけで調べるとき）
     for k in MERGE:
-        pairs[tuple(sorted(k))] = 'same'
+        if all(x in info for x in k):
+            pairs[tuple(sorted(k))] = 'same'
     for k, v in SIMILAR.items():
-        pairs[tuple(sorted(k))] = v
+        if all(x in info for x in k):
+            pairs[tuple(sorted(k))] = v
     for k in APART:
         pairs.pop(tuple(sorted(k)), None)
     # 完全一致はつながりごとにまとめ、一番古い番号（番号が小さい）を代表にする

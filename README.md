@@ -67,6 +67,7 @@ Android の Chrome で開き、メニューの「ホーム画面に追加」で�
 ## 開発メモ
 
 - 過去問の重複表は `dups.js`（番号と回だけ。`tools/dedup.py` で作る）。問題画面に出題回数・出た回・類題を出す。
+- 法改正で前提が変わった過去問は、問題データの `revision` に今の扱いを書くと、問題画面に「改正あり」の枠が出る（v1.35.0。答えは出題当時のまま）。
 - 依存なしの素の HTML / CSS / JS。数式表示に KaTeX（`vendor/katex`）を同梱。
 - 計算練習は `calc.js`、Google Drive 連携は `drive.js`（どちらも `app.js` のあとに読み込み、`app.js` のヘルパーとルーターを使う）。
 - `app.js` の `APP_VERSION` と `sw.js` の `VERSION` を一緒に上げると、端末側のキャッシュが更新される。

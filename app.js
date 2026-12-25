@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.34.0';
+const APP_VERSION = '1.35.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -379,6 +379,10 @@ function dupInfo(q) {
   if (!g && !sims.length) return null;
   return { times: exams.length, same: !!g, exams, sims };
 }
+// 法改正の注記（v1.35.0）。元の正解は残し、今の扱いを添える
+function revisionHTML(q) {
+  return q && q.revision ? `<div class="revnote"><b>改正あり</b>${inlineRich(q.revision)}</div>` : '';
+}
 function dupBadgeHTML(q) {
   const n = aliasNos(q).length;
   return n ? `<span class="times" title="同じ問題が ${n + 1} 回出ています">${n + 1}回出題</span>` : '';
@@ -638,7 +642,7 @@ function rowsHTML(list, { grouped = true, via = null } = {}) {
     html += `<li><button class="qrow" data-act="open" data-id="${esc(q.id)}">
       <span class="st ${cls}" aria-hidden="true">${mark}</span>
       <span class="body">
-        <span class="src">${esc(srcLabel(q))}${dupBadgeHTML(q)}${isWeak(q.id) ? '<span class="weak">苦手</span>' : ''}</span>
+        <span class="src">${esc(srcLabel(q))}${dupBadgeHTML(q)}${q.revision ? '<span class="rev">改正あり</span>' : ''}${isWeak(q.id) ? '<span class="weak">苦手</span>' : ''}</span>
         ${via && via.get(q.id) ? `<span class="via">${esc(via.get(q.id))} と同じ問題</span>` : ''}
         <span class="snip">${esc(plainSnippet(q))}</span>
       </span>
@@ -1225,6 +1229,7 @@ function viewPlay() {
       ${isWeak(q.id) ? '<span class="tag weak">苦手</span>' : ''}
     </div>
     ${dupHTML(q)}
+    ${revisionHTML(q)}
     ${s.mode === 'order' && Array.isArray(s.missing) && s.missing.length && !s.count ? `<p class="lead warn order-miss">${esc(missingText(s.missing))}</p>` : ''}
     ${!direct && !c.graded && c.active == null && !c.picks.some((p) => p !== null) ? '<p class="tap-hint">空欄をタップすると選択肢が出ます</p>' : ''}
     <article class="qtext">${textHTML}${figuresHTML(q.figures)}</article>
@@ -1493,6 +1498,7 @@ function viewInput(s, q, counter) {
       ${isWeak(q.id) ? '<span class="tag weak">苦手</span>' : ''}
     </div>
     ${dupHTML(q)}
+    ${revisionHTML(q)}
     <article class="qtext input">${textHTML}${figuresHTML(q.figures)}</article>
     ${typeof calcLinkHTML === 'function' ? calcLinkHTML(q) : ''}
     ${restHTML}
@@ -1729,7 +1735,7 @@ function kaoriText(sess, { partial = false } = {}) {
     const t = h.skip ? '' : fmtSec(h.sec);
     const mark = h.skip ? 'スキップ（解説希望）' : kaoriMark(h);
     const retry = g.length > 1 ? `　（${g.map((x, i) => `${i + 1}回目 ${kaoriMark(x)}`).join(' → ')}）` : '';
-    lines.push(`${k + 1}. ${kaoriName(h, q)}${added.has(h.id) ? '［類題で追加］' : ''}　${mark}${t ? `　${t}` : ''}${retry}`);
+    lines.push(`${k + 1}. ${kaoriName(h, q)}${q && q.revision ? '［改正あり］' : ''}${added.has(h.id) ? '［類題で追加］' : ''}　${mark}${t ? `　${t}` : ''}${retry}`);
     if (h.skip || !q || !Array.isArray(q.blanks)) return;
     const picks = Array.isArray(h.picks) ? h.picks : [];
     if (q.blanks.length === 1) {
@@ -2247,8 +2253,10 @@ function applyQuestions(list) {
       explanation: q.explanation ? String(q.explanation) : '',
       figures: normFigures(q.figures || q.figure),
       explanationFigures: normFigures(q.explanationFigures),
+      revision: q.revision ? String(q.revision) : '',
     };
     if (!clean.no) delete clean.no;
+    if (!clean.revision) delete clean.revision;
     if (!clean.kind) delete clean.kind;
     if (!clean.figures.length) delete clean.figures;
     if (!clean.explanationFigures.length) delete clean.explanationFigures;

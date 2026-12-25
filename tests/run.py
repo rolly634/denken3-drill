@@ -448,6 +448,25 @@ def kaori_copy(P):
 
 
 @test
+def revision_note(P):
+    # 改正の注記（v1.35.0）：revision がある問題は、問題画面に「改正あり」の枠、一覧に印、かおりに送るに［改正あり］
+    qs = [{"id": "rv-1", "no": "L901", "subject": "法規", "unit": "改正テスト", "source": "L901（H27 問1）", "order": 1,
+           "text": "改正テスト {{1}}。", "blanks": [{"label": "1", "choices": ["あ", "い", "う", "え", "お"], "answer": 0}],
+           "explanation": "", "revision": "今は「小規模発電設備」という語です。"},
+          {"id": "rv-2", "no": "L902", "subject": "法規", "unit": "改正テスト", "source": "L902（H27 問2）", "order": 2,
+           "text": "改正なし {{1}}。", "blanks": [{"label": "1", "choices": ["あ", "い", "う", "え", "お"], "answer": 0}], "explanation": ""}]
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "改正テスト", "questions": qs}, ensure_ascii=False))
+    assert P.js("()=>store.d.questions['rv-1'].revision").startswith("今は")
+    assert P.js("()=>'revision' in store.d.questions['rv-2']") is False
+    P.js("()=>startSession('list', ['rv-1','rv-2'], 0, '法規')"); P.pg.wait_for_timeout(200)
+    box = P.pg.query_selector(".revnote")
+    assert box and "改正あり" in box.inner_text() and "小規模発電設備" in box.inner_text()
+    P.js("()=>{ const c=store.d.session.cur; c.picks=[0]; grade(store.d.questions['rv-1']); nextQuestion(); }"); P.pg.wait_for_timeout(150)
+    assert not P.pg.query_selector(".revnote")
+    assert "［改正あり］" in P.js("()=>kaoriText(store.d.session)")
+
+
+@test
 def skip_to_kaori(P):
     # スキップ（v1.33.0）：答えずに次へ。正誤・回答履歴・正解数には入れず、skips に残して「かおりに送る」に出す
     src = {"T901": "H25 問1", "T905": "R5上 問2"}
