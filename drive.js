@@ -32,7 +32,7 @@ const drivePickerKey = () => DRIVE_PICKER_KEY || String(store.d.ui.pickerKey || 
 const DRIVE_APP_ID = '326647858563'; // Google Cloud のプロジェクト番号（クライアント ID の頭の数字。秘密ではない）
 const DRIVE_KAORI_NAME = 'denken3-回答_最新_共有用.json';
 
-const drive = { token: '', exp: 0, asking: null, files: null, busy: '', err: '', area: 'import', folderId: '', saveFolderId: '', mainDenied: false };
+const drive = { token: '', exp: 0, asking: null, files: null, note: [], busy: '', err: '', area: 'import', folderId: '', saveFolderId: '', mainDenied: false };
 
 function driveLoadGis() {
   return new Promise((resolve, reject) => {
@@ -129,7 +129,7 @@ async function driveMakeSaveFolder() {
 
 async function driveListIn(fid) {
   const q = encodeURIComponent(`'${fid}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`);
-  const r = await (await driveFetch(`drive/v3/files?q=${q}&fields=files(id,name,modifiedTime,size)&orderBy=modifiedTime desc&pageSize=50`)).json();
+  const r = await (await driveFetch(`drive/v3/files?q=${q}&fields=files(id,name,modifiedTime,size)&orderBy=modifiedTime desc&pageSize=1000`)).json();
   return (r.files || []).filter((f) => /\.json$/i.test(f.name));
 }
 // 「denken3-drill」と予備の置き場の両方の .json を、新しい順に並べる。
@@ -144,19 +144,80 @@ async function driveList() {
 function driveKind(name) { return /history|today|new-|回答/i.test(name) ? '回答履歴' : /backup/i.test(name) ? 'バックアップ' : /pack|パック/i.test(name) ? 'まとめパック' : '問題ファイル'; }
 function driveDate(iso) { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
 
+// 一覧のまとめパックが、この端末に入っているか（v1.36.0）。取り込んだときの控え（ui.packs）と、端末にある問題の版で決める。
+// 'done' 入っている／'old' もっと新しい版が入っている／'new' 取り込んだあとにファイルが新しくなった／'todo' まだ
+function drivePackState(f) {
+  const rec = (store.d.ui.packs || {})[f.id];
+  if (!rec || !Array.isArray(rec.s)) return 'todo';
+  const maps = { q: store.d.questions, t: calcData().templates, c: store.d.cards };
+  const items = rec.s.map(([k, id]) => (maps[k] || {})[id]);
+  if (!items.length || items.some((x) => !x)) return 'todo'; // 端末から消えている
+  if (rec.mod && f.modifiedTime && rec.mod !== f.modifiedTime) return 'new';
+  if (rec.v && items.every((x) => verOf(x) > rec.v)) return 'old';
+  if (rec.v && items.some((x) => verOf(x) < rec.v)) return 'todo'; // 古い問題に戻っている
+  return 'done';
+}
+const DRIVE_STATE = {
+  todo: '<em class="todo">まだ取り込んでいません</em>', new: '<em class="todo">新しくなりました</em>',
+  done: '<em>取り込み済み</em>', old: '<span class="st-old">古い版（取り込まなくて大丈夫）</span>',
+};
+const driveIsPack = (f) => driveKind(f.name) === 'まとめパック';
+// 工担は、表示を切っているあいだは「まとめて取り込む」に入れない
+const driveIsOff = (f) => /工担|2デジ/.test(f.name) && !store.d.ui.showKotan;
+function driveTodo() { return (drive.files || []).filter((f) => driveIsPack(f) && !driveIsOff(f) && ['todo', 'new'].includes(drivePackState(f))); }
+
 function driveBoxHTML() {
-  const lp = store.d.ui.lastPack;
   let list = '';
+  const row = (f) => {
+    const kind = driveKind(f.name);
+    const st = driveIsPack(f) ? drivePackState(f) : '';
+    return `<li${st ? ` data-state="${st}"` : ''}><div class="drive-f"><b>${esc(f.name)}</b><span>${esc(kind)} ・ ${driveDate(f.modifiedTime)}${f.size ? ` ・ ${fmtBytes(Number(f.size))}` : ''}</span>${st ? `<span>${DRIVE_STATE[st]}${driveIsOff(f) ? '（工担は表示を切っています）' : ''}</span>` : ''}</div>
+          ${kind === '回答履歴' ? '' : `<button class="btn" data-drive="get" data-id="${esc(f.id)}" data-name="${esc(f.name)}" ${drive.busy ? 'disabled' : ''}>${st === 'done' || st === 'old' ? 'もう一度' : '取り込む'}</button>`}</li>`;
+  };
   if (drive.files) {
+    const packs = drive.files.filter(driveIsPack);
+    const others = drive.files.filter((f) => !driveIsPack(f) && driveKind(f.name) !== '回答履歴');
+    const logs = drive.files.filter((f) => driveKind(f.name) === '回答履歴');
+    const n = driveTodo().length;
     list = drive.files.length
-      ? `<ul class="drive-list">${drive.files.map((f) => {
-        const isNew = driveKind(f.name) === 'まとめパック' && (!lp || new Date(f.modifiedTime).getTime() > lp.at);
-        return `<li><div class="drive-f"><b>${esc(f.name)}</b><span>${esc(driveKind(f.name))} ・ ${driveDate(f.modifiedTime)}${f.size ? ` ・ ${fmtBytes(Number(f.size))}` : ''}${isNew ? ' ・ <em>新しい版</em>' : ''}</span></div>
-          ${driveKind(f.name) === '回答履歴' ? '' : `<button class="btn" data-drive="get" data-id="${esc(f.id)}" data-name="${esc(f.name)}" ${drive.busy ? 'disabled' : ''}>取り込む</button>`}</li>`;
-      }).join('')}</ul>`
+      ? `${packs.length ? `<p class="fine left drive-sum">${n ? `まだのパックが ${n}個あります。上の「まとめて取り込む」で全部入ります。` : 'まとめパックは全部、いちばん新しい版が入っています。'}</p>` : ''}
+        <ul class="drive-list">${[...packs, ...others].map(row).join('')}</ul>
+        ${logs.length ? `<details class="more"><summary>回答履歴のファイル（${logs.length}個・取り込みません）</summary><ul class="drive-list">${logs.map(row).join('')}</ul></details>` : ''}`
       : `<p class="fine left">Drive の「${DRIVE_FOLDER}」「${DRIVE_SAVE_FOLDER}」フォルダに .json ファイルが見つかりません。</p>`;
   }
-  return `${driveStatusInner('import')}${list}`;
+  const note = drive.note.length ? `<div class="drive-note">${drive.note.map((t) => `<p>${esc(t)}</p>`).join('')}</div>` : '';
+  return `${driveStatusInner('import')}${note}${list}`;
+}
+// Drive のまとめパックのうち、まだ入っていないものを全部取り込む（v1.36.0）。古い順に入れるが、
+// 1 件ずつ版を比べるので、どの順でも結果は同じ。1 つ失敗しても残りは続ける。
+async function driveGetAll() {
+  drive.files = await driveList();
+  const todo = driveTodo().sort((a, b) => String(a.modifiedTime).localeCompare(String(b.modifiedTime)));
+  drive.note = [];
+  if (!todo.length) { drive.note = ['新しく取り込むものはありません。全部いちばん新しい版です。']; toast(drive.note[0]); return; }
+  const sum = new Map(); const bad = []; let done = 0;
+  for (const [i, f] of todo.entries()) {
+    drive.busy = `取り込んでいます（${i + 1}/${todo.length}）：${f.name}`; driveRefresh();
+    try {
+      const data = await (await driveFetch(`drive/v3/files/${encodeURIComponent(f.id)}?alt=media`)).json();
+      const r = data && data.format === 'denken3-drill/pack-v1' ? await putPack(data, f) : null;
+      if (!r) throw new Error('まとめパックとして読めませんでした');
+      done += 1;
+      r.parts.forEach(([name, u, c]) => {
+        if (!c) return;
+        const t = sum.get(name) || [name, u, Object.assign(newCounts(), { bm: 0 })];
+        ['added', 'updated', 'same', 'old', 'bm'].forEach((k) => { t[2][k] += c[k] || 0; });
+        t[2].errors.push(...c.errors);
+        sum.set(name, t);
+      });
+    } catch (e) {
+      if (/ログインが切れました/.test(e.message)) throw e;
+      bad.push(`${f.name}：${e.message}`);
+    }
+  }
+  drive.note = [`${done}個のパックを取り込みました`, ...[...sum.values()].map(importLine), ...bad.map((t) => `入れられませんでした：${t}`)];
+  toast(bad.length ? `${done}個を取り込みました。${bad.length}個は入れられませんでした` : drive.note[0], 5000);
+  setTimeout(() => { if (document.getElementById('import')) viewSettings(); }, 0); // 問題数の表示を更新
 }
 // 作業中・失敗の知らせ。押したボタンのある欄（area）にだけ出す（v1.27.0）。
 function driveStatusInner(area) {
@@ -168,8 +229,10 @@ function driveStatusInner(area) {
 function driveSettingsHTML() {
   const lp = store.d.ui.lastPack;
   return `<div class="drive-import" id="drive">
-      <button class="btn block" data-drive="list" ${drive.busy ? 'disabled' : ''}>${I.download}Drive を見る（まとめパック・バックアップ）</button>
-      <p class="fine left">Google でログインして、Drive の「${DRIVE_FOLDER}」フォルダ（入れられないときに使う「${DRIVE_SAVE_FOLDER}」も）にあるファイルを取り込みます。${lp ? `最後に取り込んだパック：${esc(lp.title || '（名前なし）')}（${driveDate(new Date(lp.at).toISOString())}）` : ''}</p>
+      <button class="btn block" data-drive="all" ${drive.busy ? 'disabled' : ''}>${I.download}Drive の新しい問題をまとめて取り込む</button>
+      <p class="fine left">まだ入っていないまとめパックを全部入れます。古い版で新しい問題を上書きすることはないので、どれを選ぶか、どの順かは気にしなくて大丈夫です。</p>
+      <button class="btn block" data-drive="list" ${drive.busy ? 'disabled' : ''}>Drive を見る（まとめパック・バックアップ）</button>
+      <p class="fine left">Google でログインして、Drive の「${DRIVE_FOLDER}」フォルダ（入れられないときに使う「${DRIVE_SAVE_FOLDER}」も）にあるファイルを取り込みます。${lp ? `最後に取り込んだパック：${esc(lp.title || '（名前なし）')}（${driveDate(new Date(lp.at).toISOString())}${lp.old ? `、古い版だった ${lp.old}件は入れていません` : ''}）` : ''}</p>
       <div data-slot="drive">${driveBoxHTML()}</div>
     </div>`;
 }
@@ -206,7 +269,8 @@ function driveBindSettings() {
   driveLoadGis().catch(() => {}); // 押したときにすぐログイン画面を出せるよう、先に読み込んでおく
   const sec = document.getElementById('drive');
   if (!sec) return;
-  sec.querySelector('[data-drive="list"]').addEventListener('click', () => { if (!drive.busy) driveRun('Drive を見ています…', async () => { drive.files = await driveList(); }, 'import'); });
+  sec.querySelector('[data-drive="all"]').addEventListener('click', () => { if (!drive.busy) driveRun('Drive の新しい問題を取り込んでいます…', driveGetAll, 'import'); });
+  sec.querySelector('[data-drive="list"]').addEventListener('click', () => { if (!drive.busy) driveRun('Drive を見ています…', async () => { drive.note = []; drive.files = await driveList(); }, 'import'); });
 
   sec.querySelectorAll('[data-drive="get"]').forEach((b) => b.addEventListener('click', () => {
     const { id, name } = b.dataset;
@@ -215,9 +279,13 @@ function driveBindSettings() {
       text = await (await driveFetch(`drive/v3/files/${encodeURIComponent(id)}?alt=media`)).text();
     }, 'import').then(() => {
       if (!text) return;
-      let fmt = '';
-      try { fmt = JSON.parse(text).format; } catch (e) { /* importText が知らせる */ }
-      if (fmt === 'denken3-drill/backup-v1') restoreBackup(text); else importText(text);
+      let data = null;
+      try { data = JSON.parse(text); } catch (e) { /* importText が知らせる */ }
+      const fmt = data ? data.format : '';
+      drive.note = [];
+      if (fmt === 'denken3-drill/backup-v1') restoreBackup(text);
+      else if (fmt === 'denken3-drill/pack-v1') importPack(data, (drive.files || []).find((f) => f.id === id) || { id });
+      else importText(text);
     });
   }));
 }

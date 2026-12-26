@@ -396,25 +396,24 @@ function calcValidate(t, i) {
   try { calcInstance(t); } catch (e) { return `${at}：${e.message}`; }
   return null;
 }
-async function calcImport(list) {
-  const r = calcApply(list);
+async function calcImport(list, v) {
+  const r = calcApply(list, v);
   store.touch('calcTemplates');
   if (!(await store.flush())) return;
   importReport([['計算練習', '問', r]]);
   viewSettings();
 }
-function calcApply(list) {
+function calcApply(list, v = 0) {
   const C = calcData();
-  const errors = []; let added = 0; let updated = 0;
+  const r = newCounts();
   list.forEach((t, i) => {
     const err = calcValidate(t, i);
-    if (err) { errors.push(err); return; }
+    if (err) { r.errors.push(err); return; }
     const clean = JSON.parse(JSON.stringify(t));
     clean.subject = String(clean.subject || '理論');
-    if (C.templates[t.id]) updated++; else added++;
-    C.templates[t.id] = clean;
+    r[putItem(C.templates, clean, v)] += 1; // 古い版では上書きしない（v1.36.0）
   });
-  return { added, updated, errors };
+  return r;
 }
 
 /* ---------------- セッション ---------------- */

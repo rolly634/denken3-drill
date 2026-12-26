@@ -15,6 +15,10 @@ dups.js に書くのは番号と回（「T203」「R5上 問5」）だけで、�
   - 記述違い：「正しいもの／誤っているもの」を選ぶ問題で、5 つの記述のうち 3 つ以上が同じで、残りが入れ替わっている。
 - 問題文の書き出しが同じでも、記述がほとんど違うもの（同じ分野の別の問題）はつながない。
 
+図のある問題は、番号の付いた文字が図の中に残っていないと（PDF から切り出した図は文字も線になっている）図の違いを自動で
+見分けられない。どちらかの問題に図があるのに「完全一致」と出た組は、図を目で見比べて FIG_SEEN に書くまで
+「図を目で確かめる」に出し、dups.js は書かない（2026-12-26、T190 と T244・T280 の取り違えのあと）。
+
 自動の判定で決めきれないものは、下の MERGE（同じ問題にする）・SIMILAR（類題にする）・APART（つながない）で直す。
 """
 import difflib, itertools, json, re, sys, unicodedata
@@ -27,6 +31,8 @@ MERGE = {  # 答えでない選択肢・問題文の言い回しを少し直し�
     ('M072', 'M270'), ('M263', 'M299'), ('M010', 'M227'), ('M085', 'M228'), ('M058', 'M310'),
 }
 SIMILAR = {  # 例 ('E108', 'E175'): 'part'
+    # 2026-12-26：問題文も選択肢も同じで、図のコンデンサの値と正解だけが違う。同じ問題にまとめない
+    ('T190', 'T244'): 'num', ('T190', 'T280'): 'num',
     # 2026-12-25、機械：数値違い（2 進数の値・巻上の速さや出力・試験の数値）と、一部の空欄や小問が違う同じ題材の問題
     ('M086', 'M248'): 'num', ('M170', 'M243'): 'num', ('M243', 'M297'): 'num', ('M154', 'M245'): 'num', ('M154', 'M281'): 'num',
     ('M132', 'M313'): 'part', ('M117', 'M314'): 'part', ('M142', 'M214'): 'part',
@@ -35,6 +41,20 @@ SIMILAR = {  # 例 ('E108', 'E175'): 'part'
     ('L074', 'L202'): 'part', ('L082', 'L148'): 'part',  # 数値ではなく条文の言い回しが変わった
 }
 APART = set()
+# 図のある「完全一致」の組のうち、図を目で見比べて同じと確かめたもの（番号だけ）
+FIG_SEEN = {  # 2026-12-26、理論・電力・機械・法規
+    ('E084', 'E221'), ('E102', 'E204'), ('L012', 'L208'), ('L019', 'L177'), ('L025', 'L154'),
+    ('L052', 'L167'), ('L090', 'L168'), ('L090', 'L181'), ('L091', 'L155'), ('L091', 'L194'),
+    ('L102', 'L169'), ('L155', 'L194'), ('L168', 'L181'), ('M014', 'M266'), ('M014', 'M284'),
+    ('M032', 'M212'), ('M033', 'M321'), ('M034', 'M286'), ('M046', 'M280'), ('M053', 'M306'),
+    ('M072', 'M270'), ('M103', 'M319'), ('M107', 'M233'), ('M196', 'M250'), ('M197', 'M269'),
+    ('M232', 'M268'), ('M263', 'M299'), ('M266', 'M284'), ('T004', 'T220'), ('T005', 'T313'),
+    ('T006', 'T203'), ('T006', 'T239'), ('T027', 'T242'), ('T050', 'T302'), ('T052', 'T233'),
+    ('T052', 'T251'), ('T059', 'T311'), ('T064', 'T226'), ('T071', 'T269'), ('T072', 'T216'),
+    ('T078', 'T257'), ('T091', 'T218'), ('T108', 'T214'), ('T109', 'T308'), ('T114', 'T221'),
+    ('T125', 'T306'), ('T154', 'T298'), ('T157', 'T319'), ('T160', 'T232'), ('T161', 'T215'),
+    ('T168', 'T312'), ('T203', 'T239'), ('T212', 'T320'), ('T233', 'T251'), ('T244', 'T280'),
+}
 
 OUT = 'dups.js'
 
@@ -67,6 +87,11 @@ def ratio(a, b):
 
 def figtext(q):
     return unicodedata.normalize('NFKC', ' '.join(' '.join(re.findall(r'>([^<>]+)<', f.get('svg', ''))) for f in (q.get('figures') or [])))
+
+
+def has_fig(q):
+    """問題の図か選択肢の図がある"""
+    return bool(q.get('figures')) or any('<svg' in c for b in q['blanks'] for c in b['choices'])
 
 
 def exam_of(q):
@@ -130,6 +155,10 @@ def classify(questions):
             pairs[tuple(sorted(k))] = v
     for k in APART:
         pairs.pop(tuple(sorted(k)), None)
+    unseen = sorted(k for k, kind in pairs.items()
+                    if kind == 'same' and k not in FIG_SEEN and any(has_fig(info[x]['q']) for x in k))
+    for k in unseen:
+        pairs.pop(k)
     # 完全一致はつながりごとにまとめ、一番古い番号（番号が小さい）を代表にする
     parent = {}
 
@@ -165,7 +194,7 @@ def classify(questions):
     for (a, b) in links:
         for x in (a, b):
             src[x] = exam_of(info[x]['q'])
-    return groups, links, src
+    return groups, links, src, unseen
 
 
 def js(groups, links, src, stamp):
@@ -197,7 +226,7 @@ def main(argv):
     for f in files:
         with open(f, encoding='utf-8') as fh:
             qs += json.load(fh).get('questions', [])
-    groups, links, src = classify(qs)
+    groups, links, src, unseen = classify(qs)
     n_alias = sum(len(v) for v in groups.values())
     print(f'完全一致 {len(groups)} 組（別名 {n_alias} 問）・類題 {len(links)} 組')
     for rep in sorted(groups):
@@ -205,13 +234,21 @@ def main(argv):
     print('類題：')
     for (a, b), k in sorted(links.items()):
         print(f"  {a}（{src[a]}） ~ {b}（{src[b]}） {'数値違い' if k == 'num' else '記述違い'}")
+    if unseen:
+        print('図を目で確かめる（同じなら FIG_SEEN、違うなら SIMILAR か APART に書く）：')
+        for a, b in unseen:
+            print(f'  {a} と {b}')
+        if write:
+            print('確かめていない図があるので、dups.js は書きませんでした')
+        return 1
     if write:
         import datetime, os
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), OUT)
         with open(path, 'w', encoding='utf-8') as fh:
             fh.write(js(groups, links, src, datetime.date.today().isoformat()))
         print('書きました：', path)
+    return 0
 
 
 if __name__ == '__main__':
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))
