@@ -379,6 +379,7 @@ def order_list_and_link(P):
 def kaori_copy(P):
     # かおりに送る（v1.32.0）：解き終わった結果を、番号・答え・正誤・△・時間のまとめ文にしてコピーする
     src = {"T901": "H25 問1", "T905": "R5上 問2"}
+    P.open()
     P.js("(t)=>setDupTable(t)", {"made": "test", "same": {"T901": ["T905"]}, "similar": [], "src": src})
     def q(i, no, **kw):
         base = {"id": f"k-q{i}", "no": no, "subject": "理論", "unit": "送るテスト", "source": f"{no}（R4上 問{i}）", "order": i,
@@ -470,6 +471,7 @@ def revision_note(P):
 def skip_to_kaori(P):
     # スキップ（v1.33.0）：答えずに次へ。正誤・回答履歴・正解数には入れず、skips に残して「かおりに送る」に出す
     src = {"T901": "H25 問1", "T905": "R5上 問2"}
+    P.open()
     P.js("(t)=>setDupTable(t)", {"made": "test", "same": {"T901": ["T905"]}, "similar": [], "src": src})
     def q(i, no, **kw):
         base = {"id": f"k-q{i}", "no": no, "subject": "理論", "unit": "送るテスト", "source": f"{no}（R4上 問{i}）", "order": i,
@@ -1554,6 +1556,171 @@ def question_to_calc(P):
     # 計算練習の一覧から開いたときの戻るは一覧
     P.js("()=>calcStart('t-q2a-calc')"); P.pg.wait_for_timeout(200)
     assert P.pg.get_attribute(".topbar a", "href") == "#/calc"
+
+
+# ---------------- 古い版で上書きしない・重複表の直し（v1.36.0） ----------------
+def _gq(i, ver, no=None, **kw):
+    q = {"id": i, "subject": "理論", "unit": "版テスト", "source": f"{no or i}（テスト）", "order": 1, "text": f"版テスト {ver} の答えは{{{{1}}}}。",
+         "blanks": [{"label": "1", "choices": ["あ", "い", "う"], "answer": 0}], "explanation": ""}
+    if no:
+        q["no"] = no
+    q.update(kw)
+    return q
+
+
+def _gpack(ver, at, ids=("r6f-91", "x-q1"), **kw):
+    d = {"format": "denken3-drill/pack-v1", "title": f"版テスト {ver}", "questions": [_gq(i, ver) for i in ids],
+         "templates": [dict(F.TEMPLATES[0], title=f"途中式 {ver}")], "cards": [dict(F.CARDS[0], front=f"カード {ver}")]}
+    if at:
+        d["createdAt"] = at
+    d.update(kw)
+    return json.dumps(d, ensure_ascii=False)
+
+
+VERS = "()=>[store.d.questions['r6f-91'].text, store.d.questions['x-q1'].text, store.d.cards['t-card1'].front, calcData().templates['t-calc1'].title].map(t=>(t.match(/[旧新]\\d?/)||[''])[0])"
+OLD, NEW = "2026-12-26T00:00:00Z", "2026-12-26T01:00:00Z"
+
+
+@test
+def old_pack_never_overwrites(P):
+    P.paste(_gpack("旧", OLD))
+    P.js("()=>{ store.d.progress['x-q1']={n:3,ok:2,streak:0,weak:true}; store.d.history.push({id:'x-q1',at:1,ok:false,picks:[1],results:[false]}); store.save(); }")
+    # 旧 → 新：入れかわる
+    P.paste(_gpack("新", NEW))
+    assert P.js(VERS) == ["新"] * 4 and "更新 2問" in P.toast(), P.toast()
+    # 同じ版・入れ直し：変わりなし
+    P.paste(_gpack("新", NEW))
+    assert P.js(VERS) == ["新"] * 4 and "変わりなし 2問" in P.toast() and "更新 0問" in P.toast(), P.toast()
+    # 新 → 旧：入れない（問題・途中式・カードとも）。無い問題だけは足す
+    P.paste(_gpack("旧", OLD, ids=("r6f-91", "x-q1", "x-q2")))
+    assert P.js(VERS) == ["新"] * 4, P.js(VERS)
+    assert "新規 1問" in P.toast() and "入れなかった 2問" in P.toast() and "端末の問題のほうが新しい" in P.toast(), P.toast()
+    assert P.js("()=>store.d.questions['x-q2'].text.includes('旧')")
+    # 作った時刻のないファイル（単体の問題・カード・途中式も）では上書きしない
+    P.paste(_gpack("旧", None)); assert P.js(VERS) == ["新"] * 4
+    P.paste(json.dumps({"format": "denken3-drill/v1", "questions": [_gq("x-q1", "旧")]})); assert P.js(VERS) == ["新"] * 4
+    P.paste(json.dumps({"format": "denken3-drill/cards-v1", "cards": [dict(F.CARDS[0], front="カード 旧")]})); assert P.js(VERS) == ["新"] * 4
+    P.paste(json.dumps({"format": "denken3-drill/calc-v1", "templates": [dict(F.TEMPLATES[0], title="途中式 旧")]})); assert P.js(VERS) == ["新"] * 4
+    # 読み込み直しても印は残り、学習記録もそのまま
+    P.reload()
+    P.paste(_gpack("旧", OLD)); assert P.js(VERS) == ["新"] * 4
+    assert P.js("()=>[store.d.progress['x-q1'].n, store.d.history.length]") == [3, 1]
+    # 消したあとは、古いパックでも入る。そのあと新しいパックで新しくなる
+    P.js("()=>{ store.d.questions={}; store.d.cards={}; calcData().templates={}; store.touch('all'); return store.flush(); }")
+    P.paste(_gpack("旧", OLD)); assert P.js(VERS) == ["旧"] * 4
+    P.paste(_gpack("新", NEW)); assert P.js(VERS) == ["新"] * 4
+
+
+@test
+def old_pack_on_unmarked_device(P):
+    # v1.35.0 までに入れた問題には版の印がない。いま配っている版より古いパックでは上書きしない
+    unmark = "()=>{ Object.values(store.d.questions).forEach(q=>{ delete q.pv; }); store.touch('questions'); return store.flush(); }"
+    P.paste(_gpack("新", NEW)); P.js(unmark)
+    P.paste(_gpack("旧", "2026-12-14T00:00:00Z"))
+    assert P.js("()=>store.d.questions['r6f-91'].text.includes('新')"), "過去問が古いパックで戻った"
+    P.paste(_gpack("旧", "2026-12-25T02:10:00Z"))   # 図がまちがっていた版
+    assert P.js("()=>store.d.questions['r6f-91'].text.includes('新')")
+    # 印のない古い問題は、新しいパックで新しくなる
+    P.js("()=>{ store.d.questions={}; }")
+    P.paste(_gpack("旧", "2026-12-14T00:00:00Z")); P.js(unmark)
+    P.paste(_gpack("新", "2026-12-25T23:44:11Z"))
+    assert P.js("()=>store.d.questions['r6f-91'].text.includes('新') && store.d.questions['r6f-91'].pv>0")
+    # 番号の形ごとの、いま配っている版
+    day = P.js("()=>['h25-01','r2-18','r3-01','r8f-01','c-ohm','denryoku-h27-01','kikai-r8f-18','houki-h25-01','riron-001','denryoku-001','gal-ac-pf-1','card-1','kt-r7-1-d01','x-1'].map(i=>floorOf(i)?new Date(floorOf(i)).toISOString().slice(5,16):'')")
+    assert day == ["12-25T02:10"] * 2 + ["12-25T23:44"] * 3 + ["12-14T00:35", "12-25T01:39", "12-25T02:41"] + ["11-21T00:00"] * 4 + ["12-07T00:00", ""], day
+
+
+@test
+def restore_keeps_newer(P):
+    P.paste(_gpack("旧", OLD))
+    P.js("()=>{ store.d.progress['x-q1']={n:1,ok:0,streak:0,weak:true}; }")
+    bk = P.js("()=>JSON.stringify({format:'denken3-drill/backup-v1',data:store.d})")
+    P.paste(_gpack("新", NEW, ids=("r6f-91", "x-q1", "x-q9")))
+    P.js("()=>{ store.d.progress={}; }")
+    P.js("(t)=>restoreBackup(t)", bk); P.pg.wait_for_timeout(300)
+    assert P.js(VERS) == ["新"] * 4 and P.js("()=>!!store.d.questions['x-q9']")
+    assert "今の端末のものを残しました" in P.toast(), P.toast()
+    assert P.js("()=>store.d.progress['x-q1'].n") == 1
+
+
+@test
+def drive_bulk_import(P):
+    files = {"A": ["denken3-pack_旧.json", "2026-12-26T00:10:00Z", _gpack("旧", OLD)],
+             "B": ["denken3-pack_新.json", "2026-12-26T01:10:00Z", _gpack("新", NEW)],
+             "K": ["denken3-pack_工担2デジ.json", "2026-12-07T00:00:00Z", _gpack("工担", OLD, ids=("kt-1",))],
+             "H": ["denken3-new-1_2.json", "2026-12-26T02:00:00Z", "{}"]}
+    got = []
+
+    def api(route):
+        u = route.request.url
+        if "alt=media" in u:
+            i = u.split("files/")[1][0]; got.append(i)
+            return route.fulfill(body=files[i][2], content_type="application/json")
+        if "denken3-drill" in u.replace("%27", "'"):
+            return route.fulfill(body='{"files":[{"id":"F1","name":"denken3-drill"}]}', content_type="application/json")
+        return route.fulfill(body=json.dumps({"files": [{"id": k, "name": v[0], "modifiedTime": v[1], "size": "100"} for k, v in files.items()]}), content_type="application/json")
+
+    st = "()=>Object.fromEntries((drive.files||[]).filter(driveIsPack).map(f=>[f.id,drivePackState(f)]))"
+    P.ctx.route("https://www.googleapis.com/**", api)
+    P.open("#/settings")
+    P.js("()=>{ window.driveToken=()=>Promise.resolve('tok'); }")
+    P.pg.click('[data-drive="list"]'); P.pg.wait_for_timeout(400)
+    assert P.js(st) == {"A": "todo", "B": "todo", "K": "todo"}, P.js(st)
+    assert "まだのパックが 2個" in P.pg.inner_text('[data-slot="drive"]')
+    P.pg.click('[data-drive="all"]'); P.pg.wait_for_timeout(900)
+    assert got == ["A", "B"], got  # 表示を切っている工担は入れない
+    assert P.js(VERS) == ["新"] * 4
+    assert P.js(st) == {"A": "old", "B": "done", "K": "todo"}, P.js(st)
+    t = P.pg.inner_text('[data-slot="drive"]')
+    assert "2個のパックを取り込みました" in t and "取り込み済み" in t and "古い版（取り込まなくて大丈夫）" in t, t
+    # もう一度押しても、することはない
+    P.pg.click('[data-drive="all"]'); P.pg.wait_for_timeout(500)
+    assert got == ["A", "B"] and "新しく取り込むものはありません" in P.pg.inner_text('[data-slot="drive"]')
+    # 古いほうを自分で選んでも、新しい問題は残る
+    P.pg.click('[data-drive="get"][data-id="A"]'); P.pg.wait_for_timeout(500)
+    assert P.js(VERS) == ["新"] * 4 and P.js(st)["A"] == "old"
+    # Drive のファイルが新しくなったら「新しくなりました」。端末から問題が消えたら「まだ」に戻る
+    files["B"][1] = "2026-12-26T03:00:00Z"
+    P.pg.click('[data-drive="list"]'); P.pg.wait_for_timeout(400)
+    assert P.js(st)["B"] == "new"
+    P.js("()=>{ store.d.questions={}; }")
+    assert P.js(st)["B"] == "todo" and P.js(st)["A"] == "todo"
+    got.clear()
+    P.pg.click('[data-drive="all"]'); P.pg.wait_for_timeout(900)
+    assert got == ["A", "B"] and P.js(VERS) == ["新"] * 4 and P.js(st)["B"] == "done"
+
+
+@test
+def dup_split_returns_records(P):
+    # 前の重複表で「同じ問題」にしていた 2 問を分けたとき、解いた記録は消さず、見た問題のほうに残す
+    qs = [_gq("s-q1", "一", "T901"), _gq("s-q4", "二", "T904"), _gq("s-q8", "二", "T908")]
+    qs[1]["blanks"] = [{"label": "1", "choices": ["あ", "い", "う"], "answer": 2}]; qs[2]["blanks"] = qs[1]["blanks"]
+    P.paste(json.dumps({"format": "denken3-drill/pack-v1", "title": "分ける", "createdAt": NEW, "questions": qs}, ensure_ascii=False))
+    before = {"same": {"T901": ["T904", "T908"]}, "similar": [], "src": {}}
+    after = {"same": {"T904": ["T908"]}, "similar": [["T901", "T904", "num"]], "src": {}}
+    P.js("""()=>{ const h=(id,no,at,pick,ok,x)=>Object.assign({id,no,at,ok,picks:[pick],results:[ok],mode:'list',subject:'理論'},x);
+      const qh=(id)=>questionHash(store.d.questions[id]); const T=Date.parse('2026-12-10');
+      store.d.history=[h('s-q1','T901',T,0,true,{qh:qh('s-q1')}), h('s-q4','T904',T+1,2,true,{qh:qh('s-q4')}), h('s-q8','T908',T+2,1,false,{}), h('s-q4','T904',T+3,2,true,{qh:'0badf00d'})];
+      store.d.progress={'s-q1':{n:1,ok:1,streak:1,weak:false,last:'ok',at:T},'s-q4':{n:2,ok:2,streak:2,weak:false,last:'ok',at:T+3},'s-q8':{n:1,ok:0,streak:0,weak:true,last:'ng',at:T+2}}; }""")
+    P.js("(t)=>{ setDupTable(t); foldAliases(); }", before)
+    assert P.js("()=>store.d.history.map(h=>h.id)") == ["s-q1"] * 4
+    # まとめたあとに、出題リストの T908 で代表（T901）を見て解いて、まちがえた
+    P.js("()=>startOrder('T908')"); P.pg.wait_for_timeout(200)
+    P.js("()=>{ store.d.session.cur.picks=[2]; grade(store.d.questions['s-q1']); }")
+    remote = P.js("()=>JSON.stringify(answersOnly(store.d.history))")
+    P.js("(t)=>{ setDupTable(t); foldAliases(); }", after)
+    h = P.js("()=>store.d.history.map(h=>[h.id,h.no,h.via||''])")
+    assert h == [["s-q1", "T901", ""], ["s-q4", "T904", ""], ["s-q4", "T904", "T908"], ["s-q4", "T904", ""], ["s-q1", "T901", "T908"]], h
+    p = P.js("()=>[store.d.progress['s-q1'], store.d.progress['s-q4'], store.d.progress['s-q8']]")
+    assert [p[0][k] for k in ("n", "ok", "streak", "weak", "last")] == [2, 1, 0, True, "ng"], p
+    assert [p[1][k] for k in ("n", "ok", "weak", "last")] == [3, 2, True, "ok"] and p[2] is None, p
+    assert P.js("()=>foldAliases()") is False  # 何度やっても同じ
+    # 前の版の端末から同じ解答が届いても、二重に数えない
+    assert P.js("(t)=>applyImported(JSON.parse(t))", remote) == 0
+    assert P.js("(t)=>mergeAnswers(JSON.parse(t), answersOnly(store.d.history), ()=>true).length", remote) == 5
+    # 「かおりに送る」で、分かれた番号を「同じ問題」と書かない
+    t = P.js("()=>{ const h=store.d.history[4]; return kaoriName(h, store.d.questions[h.id]); }")
+    assert "T901" in t and "同じ問題" not in t, t
 
 
 # ---------------- 画面がひととおり開くか ----------------

@@ -26,7 +26,8 @@ export KK_WORK=~/kakomon-work      # 作業フォルダ（既定）
 | `fields.py` | 分野と回の順番、`order` の計算 |
 | `check.py` | できた回をアプリに入れて、途中式が最後まで計算できるか確かめる |
 | `look.py` | できた問題をアプリで開いてスクリーンショットを並べる |
-| `make_pack.py` | できた回をまとめパックにする（3.0MB ごとに自動で分ける） |
+| `make_pack.py` | できた回をまとめパックにする（3.0MB ごとに自動で分ける）。先に図の検査を通し、NG なら書かない |
+| `figcheck.py` | パックの図の検査。選択肢の図の重複・入れちがい、原本 PDF とのずれを見つけて止める |
 | `dedup.py` | 過去問パックの重複（完全一致・数値違いの類題）を探して、アプリの重複表 `dups.js` を作る（番号と回だけ。問題文は入れない） |
 
 ## 1 回分の作り方
@@ -52,10 +53,24 @@ E.done([3, 1, 4, …])                       # 公式解答 22 個（問1〜14�
 ```sh
 python3 tools/check.py R8下期                       # 途中式が全部計算できるか
 python3 tools/look.py R8下期 r8s-01,r8s-02          # 見た目
-python3 tools/make_pack.py --extra "$KK_WORK/out/計算練習パック_オリジナル15問.json"
+python3 tools/make_pack.py --pdf 原本PDFのフォルダ --seen 目で見た番号 --extra "$KK_WORK/out/計算練習パック_オリジナル15問.json"
 ```
 
-`KK_WORK/pack/` にできたパックを Drive の `denken3-drill` フォルダに置き（古いパックは消す）、アプリの設定 → Google Drive から取り込む。
+`KK_WORK/pack/` にできたパックを Drive の `denken3-drill` フォルダに置き（古いパックは「古い版」のサブフォルダに移す）、アプリの設定 → Google Drive から取り込む。
+
+## 図の検査（v1.36.0）
+
+パックの図を作ったとき・直したときは、Drive に置く前に必ず通す。終了コードが 0（「検査 OK」）のものだけ置く。
+
+```sh
+python3 tools/figcheck.py 新しいパック.json --sheet 見る用のフォルダ                                  # 選択肢の図を並べた画像を作る
+python3 tools/figcheck.py 新しいパック.json --old 直す前のパック.json --pdf 原本PDFのフォルダ --seen T150,T235   # 検査
+```
+
+- 原本 PDF の名前は `R6F_riron.pdf`（回_科目。科目は riron・denryoku・kikai・houki）。フォルダの直下か、科目名のサブフォルダに置く。
+- 選択肢が図の問題は、`--sheet` の画像を原本の (1)〜(5) と 1 つずつ見くらべてから、`--seen` に番号を書く（`--old` と図が同じなら要らない）。
+- 図を機械で選び直すときは「形が似ている」だけで決めない。同じ箱を 2 回使わない、番号の場所で決める、の 2 つを守る（2026-12-25 はこれがなくて T150・T235 の図が入れちがった）。
+- 検査そのものの試験は `python3 tests/figcheck_test.py`（作りものの図だけを使う）。
 
 ## 重複表を作り直す（v1.31.0）
 
@@ -65,5 +80,7 @@ python3 tools/make_pack.py --extra "$KK_WORK/out/計算練習パック_オリジ
 python3 tools/dedup.py "$KK_WORK"/pack/*.json            # 一覧を見るだけ
 python3 tools/dedup.py --write "$KK_WORK"/pack/*.json    # dups.js を書き直す（これはリポジトリに入れてよい）
 ```
+
+図のある問題が「完全一致」と出たら、2 つの図を目で見くらべ、同じなら `FIG_SEEN` に組を書く。書くまで `dups.js` は作れない（v1.36.0。T190 と T244・T280 は図の値だけが違った）。
 
 自動で決めきれないもの（言い回しを少し直しただけの問題など）は、`dedup.py` の `MERGE`・`SIMILAR`・`APART` に番号で書く。

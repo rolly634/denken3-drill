@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.35.0';
+const APP_VERSION = '1.36.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -423,9 +423,38 @@ function mergeProg(a, b) {
   p.unsure = !!(p.last === 'ok' && (neu.last ? neu.unsure : old.unsure));
   return p;
 }
+const DUP_SINCE = Date.parse('2026-12-20T00:00:00+09:00'); // 別名の番号から代表を出すようになった日（v1.31.0）
+// 番号 no は、この問題と同じ問題か（自分の番号か、重複表で同じ組の番号）
+function sameNo(q, no) { return !!q && !!no && (q.no === no || aliasNos(q).includes(no)); }
+// 重複表を直して別の問題に分かれたとき（v1.36.0）：前の表で代表にまとめた記録を、解いた番号の問題に戻す。
+// 出題リストの別名で代表の問題を解いた記録（指紋 qh が代表のもの）は、その問題を解いたのだから動かさない。
+// 戻す先の問題 id を返す。動かさないときは null
+function unfoldId(h) {
+  if (typeof h.via !== 'string' || !h.via) return null;
+  const q = store.d.questions[h.id];
+  if (!q || sameNo(q, h.via)) return null;
+  const v = store.d.questions[dupIndex().noToId.get(h.via)];
+  if (!v || v === q) return null;
+  if (h.qh === questionHash(q)) return null;
+  if (h.qh !== questionHash(v)) {
+    // 解いたあとで図などが直っていて指紋が合わないときは、選んだ答えと正誤がどちらの正解に合うかで決める。
+    // どちらにも合うなら、まとめる仕組み（v1.31.0）より前の記録だけ戻す
+    const fits = (x) => Array.isArray(h.picks) && Array.isArray(h.results) && x.blanks.length === h.results.length
+      && x.blanks.every((b, i) => (h.picks[i] === b.answer) === !!h.results[i]);
+    if (!fits(v) || (fits(q) && h.at >= DUP_SINCE)) return null;
+  }
+  return canonId(v.id);
+}
 // 回答 1 件を代表の番号に直す（別名で解いた記録なら新しいものを返す。そうでなければそのまま）
 function canonAnswer(h) {
   if (!h || typeof h.id !== 'string') return h;
+  const back = unfoldId(h);
+  if (back) {
+    const r = store.d.questions[back];
+    const o = Object.assign({}, h, { id: back, no: r.no });
+    if (r.no === h.via) delete o.via;
+    return o;
+  }
   const q = store.d.questions[h.id];
   let rid = q ? canonId(h.id) : null;
   if (!q && typeof h.no === 'string') rid = canonIdOfNo(h.no); // この端末に別名の問題が無くても、番号で代表に寄せる
@@ -433,14 +462,63 @@ function canonAnswer(h) {
   const r = store.d.questions[rid];
   return Object.assign({}, h, { id: rid, ...(r && r.no ? { no: r.no } : {}), via: h.via || h.no || (q && q.no) || h.id });
 }
+// 回答履歴（時刻順）から、連続正解と「間違いがあるか」を数える。△（自信なし）は正解に数えるが、連続正解は 0 に戻す
+function streakOf(all) {
+  const clean = (h) => h.ok && !h.unsure;
+  let tail = 0;
+  for (let i = all.length - 1; i >= 0 && clean(all[i]); i--) tail += 1;
+  return { tail, hasNg: all.some((h) => !clean(h)) };
+}
+const historyOf = (id) => store.d.history.filter((h) => h.id === id).sort((a, b) => a.at - b.at);
+// 履歴に足した回答 news を、その問題の正誤・苦手克服に数え入れる
+function addProg(id, news) {
+  const p = Object.assign({ n: 0, ok: 0, streak: 0, weak: false }, store.d.progress[id] || {});
+  const all = historyOf(id);
+  const { tail, hasNg } = streakOf(all);
+  p.n += news.length;
+  p.ok += news.filter((h) => h.ok).length;
+  // 履歴に誤答があれば、最後の誤答からの連続正解で決める。誤答が無ければ、前の状態に正解が続いたものとして扱う
+  p.streak = hasNg ? tail : p.streak + news.length;
+  p.weak = (hasNg || p.weak) && p.streak < CLEAR_STREAK;
+  const last = all[all.length - 1];
+  if (!p.at || last.at >= p.at) { p.last = last.ok ? 'ok' : 'ng'; p.unsure = !!(last.ok && last.unsure); p.at = last.at; }
+  store.d.progress[id] = p;
+}
+// 履歴から別の問題へ移した回答 gone を、元の問題の正誤・苦手克服から引く（v1.36.0）
+function dropProg(id, gone) {
+  const p = store.d.progress[id];
+  if (!p) return;
+  const all = historyOf(id);
+  const n = Math.max(all.length, (p.n || 0) - gone.length);
+  if (!n) { delete store.d.progress[id]; return; }
+  const full = all.length === n; // 履歴が残っていない古い解答があると、履歴だけでは決められない
+  const { tail, hasNg } = streakOf(all);
+  const o = Object.assign({}, p, { n, ok: Math.max(all.filter((h) => h.ok).length, (p.ok || 0) - gone.filter((h) => h.ok).length) });
+  if (hasNg || full) { o.streak = tail; o.weak = hasNg && tail < CLEAR_STREAK; }
+  const last = all[all.length - 1];
+  if (last) { o.last = last.ok ? 'ok' : 'ng'; o.unsure = !!(last.ok && last.unsure); o.at = last.at; }
+  store.d.progress[id] = o;
+}
 // 別名で解いた記録を代表にまとめる。何度呼んでも同じ。変わったら true
 function foldAliases() {
   const d = store.d;
   const map = new Map();
   Object.values(d.questions).forEach((q) => { if (q.no) { const r = repQ(q); if (r !== q) map.set(q.id, r.id); } });
   let changed = false;
+  const moved = []; // 別の問題に分かれて、元の番号に戻した記録（v1.36.0）
   if (Array.isArray(d.history)) {
-    d.history = d.history.map((h) => { const c = canonAnswer(h); if (c !== h) changed = true; return c; });
+    d.history = d.history.map((h) => {
+      const c = canonAnswer(h);
+      if (c !== h) { changed = true; if (unfoldId(h)) moved.push([h.id, c]); }
+      return c;
+    });
+  }
+  if (moved.length) {
+    const from = new Map(); const to = new Map();
+    const put = (m, id, h) => { if (!m.has(id)) m.set(id, []); m.get(id).push(h); };
+    moved.forEach(([id, c]) => { put(from, id, c); put(to, c.id, c); });
+    from.forEach((list, id) => dropProg(id, list));
+    to.forEach((list, id) => addProg(id, list));
   }
   if (Array.isArray(d.skips)) {
     d.skips = d.skips.map((h) => { const c = canonAnswer(h); if (c !== h) changed = true; return c; });
@@ -1282,7 +1360,7 @@ function skipQuestion(q) {
   curPause(c);
   const sec = Math.round((Number(c.spent) || 0) / 1000);
   const at = Date.now();
-  const via = s.via && typeof s.via[q.id] === 'string' && s.via[q.id] !== q.no ? s.via[q.id] : '';
+  const via = s.via && typeof s.via[q.id] === 'string' && s.via[q.id] !== q.no && sameNo(q, s.via[q.id]) ? s.via[q.id] : '';
   if (!Array.isArray(store.d.skips)) store.d.skips = [];
   store.d.skips.push({ id: q.id, ...(q.no ? { no: q.no } : {}), qh: questionHash(q), at, ...(sec > 0 ? { sec } : {}), ...(via ? { via } : {}), mode: s.mode, subject: q.subject, device: deviceId() });
   if (!Array.isArray(s.log)) s.log = [];
@@ -1584,7 +1662,7 @@ function grade(q) {
   // no（過去問の番号）と qh（問題の指紋）も残す。パックが入れ替わっても、どの問題を解いた記録か後で確かめられるように
   // orders は画面に出した選択肢の並び（空欄ごとに、画面のア・イ・ウ…の位置に来た元の選択肢番号、0 始まり。v1.30.0）
   // sec はかかった時間（秒、v1.32.0）。via は出題リストに別名の番号で書かれていたときのその番号（v1.32.0）
-  const via = s.via && typeof s.via[q.id] === 'string' && s.via[q.id] !== q.no ? s.via[q.id] : '';
+  const via = s.via && typeof s.via[q.id] === 'string' && s.via[q.id] !== q.no && sameNo(q, s.via[q.id]) ? s.via[q.id] : '';
   store.d.history.push({ id: q.id, ...(q.no ? { no: q.no } : {}), qh: questionHash(q), at: p.at, ok, picks: c.picks.slice(), results: c.results.slice(), ...(validOrders(c.orders, q) ? { orders: c.orders.map((o) => o.slice()) } : {}), ...(sec > 0 ? { sec } : {}), ...(via ? { via } : {}), mode: s.mode, subject: q.subject, device: deviceId() });
   // この演習で解いた分（「かおりに送る」のまとめに使う）
   if (!Array.isArray(s.log)) s.log = [];
@@ -1693,7 +1771,7 @@ function kaoriName(h, q) {
   const no = (q && q.no) || h.no || '';
   const label = q ? srcLabel(q) : (no ? `${no}${src[no] ? `（${src[no]}）` : ''}` : h.id);
   const named = !no && q && label !== q.id ? `${q.id}（${label}）` : label;
-  if (h.via && h.via !== no && h.via !== h.id) return `${h.via}${src[h.via] ? `（${src[h.via]}）` : ''}　※${named} と同じ問題`;
+  if (h.via && h.via !== no && h.via !== h.id && (!q || sameNo(q, h.via))) return `${h.via}${src[h.via] ? `（${src[h.via]}）` : ''}　※${named} と同じ問題`;
   return named;
 }
 const kaoriMark = (h) => (h.skip ? 'スキップ' : h.ok ? (h.unsure ? '△' : '○') : '×');
@@ -1999,19 +2077,18 @@ function validateCard(c, i) {
   if (!Number.isInteger(c.answer) || c.answer < 0 || c.answer >= c.choices.length) return `${where}: 正解番号が正しくありません`;
   return null;
 }
-async function importCards(list) {
-  const r = applyCards(list);
+async function importCards(list, v) {
+  const r = applyCards(list, v);
   store.touch('cards');
   if (!(await store.flush())) return;
   importReport([['公式カード', '枚', r]]);
   viewSettings();
 }
-function applyCards(list) {
-  const errors = [];
-  let added = 0; let updated = 0;
+function applyCards(list, v = 0) {
+  const r = newCounts();
   list.forEach((c, i) => {
     const err = validateCard(c, i);
-    if (err) { errors.push(err); return; }
+    if (err) { r.errors.push(err); return; }
     const clean = {
       id: String(c.id), subject: String(c.subject || 'その他'), unit: c.unit ? String(c.unit) : '',
       order: Number.isFinite(c.order) ? c.order : undefined, front: String(c.front),
@@ -2027,18 +2104,22 @@ function applyCards(list) {
     if (c.ref) clean.ref = String(c.ref);
     if (c.refItem) clean.refItem = String(c.refItem);
     if (c.advanced === true) clean.advanced = true;
-    if (store.d.cards[clean.id]) updated++; else added++;
-    store.d.cards[clean.id] = clean;
+    r[putItem(store.d.cards, clean, v)] += 1;
   });
-  return { added, updated, errors };
+  return r;
 }
-// 取り込み結果をまとめて知らせる。parts = [[名前, 単位, {added, updated, errors, bm}], …]
+// 取り込み結果をまとめて知らせる。parts = [[名前, 単位, {added, updated, same, old, errors, bm}], …]
+function importLine([name, u, r]) {
+  return `${name}：新規 ${r.added}${u} ／ 更新 ${r.updated}${u}${r.same ? ` ／ 変わりなし ${r.same}${u}` : ''}${r.old ? ` ／ 古い版なので入れなかった ${r.old}${u}` : ''}${r.bm ? ` ／ ブックマーク ${r.bm}${u}` : ''}${r.errors.length ? ` ／ エラー ${r.errors.length}件` : ''}`;
+}
 function importReport(parts) {
-  const lines = parts.filter((p) => p[2]).map(([name, u, r]) => `${name}：新規 ${r.added}${u} ／ 更新 ${r.updated}${u}${r.bm ? ` ／ ブックマーク ${r.bm}${u}` : ''}${r.errors.length ? ` ／ エラー ${r.errors.length}件` : ''}`);
-  const errors = parts.flatMap((p) => (p[2] ? p[2].errors : []));
-  const msg = `取り込みました\n${lines.join('\n')}`;
-  if (errors.length) alert(`${msg}\n\n${errors.slice(0, 8).join('\n')}${errors.length > 8 ? '\n…' : ''}`);
-  else toast(lines.join(' ／ '));
+  parts = parts.filter((p) => p[2]);
+  const lines = parts.map(importLine);
+  const errors = parts.flatMap((p) => p[2].errors);
+  const old = parts.some((p) => p[2].old);
+  if (old) lines.push('端末の問題のほうが新しいので、そのまま残しました');
+  if (errors.length) alert(`取り込みました\n${lines.join('\n')}\n\n${errors.slice(0, 8).join('\n')}${errors.length > 8 ? '\n…' : ''}`);
+  else toast(lines.join(' ／ '), old ? 8000 : undefined);
 }
 
 /* ---------- settings ---------- */
@@ -2051,7 +2132,7 @@ function viewSettings() {
   const nHist = Array.isArray(store.d.history) ? store.d.history.length : 0;
   const importHTML = `<section class="section" id="import">
       <h2>問題を取り込む</h2>
-      <p>Claude が作った問題ファイル（.json）を選んでください。同じ番号の問題は新しい内容で上書きされ、学習記録はそのまま残ります。</p>
+      <p>Claude が作った問題ファイル（.json）を選んでください。同じ問題は新しい版のときだけ入れかわり、古いファイルを選んでも新しい問題は消えません。学習記録はそのまま残ります。</p>
       <label class="btn primary block">${I.upload}ファイルを選ぶ<input type="file" accept=".json,application/json,text/plain" class="visually-hidden" data-act="import-file"></label>
       ${drv ? driveSettingsHTML() : ''}
       <details>
@@ -2191,24 +2272,77 @@ function validateQuestion(q, i) {
   return null;
 }
 
+/* ---------- 古い版で上書きしない（v1.36.0） ----------
+   問題・計算練習・公式カードの 1 件ずつに、入れたファイルが作られた時刻（createdAt）を版の印 pv（ミリ秒）として残す。
+   取り込むときは、端末にあるものと 1 件ずつ比べる：
+   - まだ無い → 入れる（新規）。中身が同じ → そのまま（変わりなし）
+   - ファイルの版が端末の版と同じか新しい → 入れかえる（更新）。端末の版より古い → 入れない
+   v1.35.0 までに入れた問題には印が無い。その問題の番号の「いま配っている版」（PACK_FLOOR）より古いファイルでは上書きしない。
+   作った時刻の無いファイルは、印や PACK_FLOOR のある問題を上書きしない。 */
+const PACK_FLOOR = [
+  [/^(h2[5-9]|h30|r[12])-/, '2026-12-25T02:10:00Z'], // 理論 T001〜T144
+  [/^(r3|r[4-8][fs])-|^c-/, '2026-12-25T23:44:11Z'], // 理論 T145〜T324・計算練習オリジナル
+  [/^denryoku-[hr]\d/, '2026-12-14T00:35:14Z'],
+  [/^kikai-[hr]\d/, '2026-12-25T01:39:50Z'],
+  [/^houki-[hr]\d/, '2026-12-25T02:41:57Z'],
+  [/^(riron|denryoku|kikai|houki)-\d|^gal-|^card-/, '2026-11-21T00:00:00Z'], // ドリル・公式カード
+  [/^kt-/, '2026-12-07T00:00:00Z'],
+].map(([re, t]) => [re, Date.parse(t)]);
+function floorOf(id) { const f = PACK_FLOOR.find(([re]) => re.test(id)); return f ? f[1] : 0; }
+const verOf = (x) => (x ? Number(x.pv) || floorOf(String(x.id)) : 0);
+// ファイルの版。時刻が無い・読めないなら 0。先の日付になっているファイルは今の時刻とみなす
+function packVer(data) {
+  const t = data && !Array.isArray(data) ? Date.parse(data.createdAt) : NaN;
+  if (!Number.isFinite(t) || t <= 0) return 0;
+  return t > Date.now() + 86400000 ? Date.now() : t;
+}
+// 中身が同じか（版の印と、項目の並び順は見ない）
+function sameItem(a, b) {
+  const norm = (x) => JSON.stringify(x, (k, v) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.keys(v).filter((n) => n !== 'pv').sort().reduce((o, n) => { o[n] = v[n]; return o; }, {}) : v));
+  return norm(a) === norm(b);
+}
+// 1 件を入れる。'added' | 'updated' | 'same' | 'old'（古いので入れなかった）
+function putItem(map, clean, v) {
+  delete clean.pv;
+  const cur = Object.prototype.hasOwnProperty.call(map, clean.id) ? map[clean.id] : null;
+  if (cur && sameItem(cur, clean)) { if (v > (Number(cur.pv) || 0)) cur.pv = v; return 'same'; }
+  if (cur && v < verOf(cur)) return 'old';
+  if (v) clean.pv = v;
+  map[clean.id] = clean;
+  return cur ? 'updated' : 'added';
+}
+const newCounts = () => ({ added: 0, updated: 0, same: 0, old: 0, errors: [] });
+// バックアップを読み込むとき：端末にあるほうが新しい問題・バックアップに無い問題は残す
+function keepNewer(map, now) {
+  let kept = 0;
+  Object.entries(now || {}).forEach(([id, cur]) => {
+    const b = map[id];
+    if (b && (Number(b.pv) || 0) >= (Number(cur.pv) || 0)) return;
+    if (!b || !sameItem(b, cur)) kept += 1;
+    map[id] = cur;
+  });
+  return kept;
+}
+
 async function importText(text) {
   let data;
   try { data = JSON.parse(String(text).trim().replace(/^```(?:json)?\s*|\s*```$/g, '')); }
   catch (e) { toast('ファイルを読み取れませんでした（JSON形式ではありません）'); return; }
   if (data && data.format === 'denken3-drill/cards-v1') {
     if (!Array.isArray(data.cards) || !data.cards.length) { toast('カードが見つかりませんでした'); return; }
-    importCards(data.cards); return;
+    await importCards(data.cards, packVer(data)); return;
   }
   if (data && data.format === 'denken3-drill/calc-v1' && typeof calcImport === 'function') {
     if (!Array.isArray(data.templates) || !data.templates.length) { toast('計算問題が見つかりませんでした'); return; }
-    calcImport(data.templates); return;
+    await calcImport(data.templates, packVer(data)); return;
   }
   if (data && data.format === 'denken3-drill/pack-v1') { await importPack(data); return; }
   if (data && data.format === 'denken3-drill/backup-v1') { toast('これはバックアップファイルです。「バックアップ → 読み込む」から読み込んでください'); return; }
   if (data && (data.format === 'denken3-drill/history-v1' || data.format === 'denken3-drill/sync-v1')) { toast('これは回答履歴ファイルです。アプリには取り込めません'); return; }
   const list = Array.isArray(data) ? data : data && data.questions;
   if (!Array.isArray(list) || !list.length) { toast('問題が見つかりませんでした'); return; }
-  const r = applyQuestions(list);
+  const r = applyQuestions(list, packVer(data));
   store.touch('questions');
   if (!(await store.flush())) return;
   importReport([['問題', '問', r]]);
@@ -2216,28 +2350,45 @@ async function importText(text) {
 }
 
 // まとめパック：問題・計算練習・公式カードを 1 ファイルで取り込む
-async function importPack(data) {
-  const q = Array.isArray(data.questions) && data.questions.length ? applyQuestions(data.questions) : null;
-  const t = Array.isArray(data.templates) && data.templates.length && typeof calcApply === 'function' ? calcApply(data.templates) : null;
-  const c = Array.isArray(data.cards) && data.cards.length ? applyCards(data.cards) : null;
-  if (!q && !t && !c) { toast('パックの中身が空でした'); return false; }
-  if (q) store.touch('questions');
-  if (t) store.touch('calcTemplates');
-  if (c) store.touch('cards');
-  if (!(await store.flush())) return false;
-  store.d.ui.lastPack = { title: data.title || '', createdAt: data.createdAt || '', at: Date.now() };
-  store.save();
-  importReport([['問題', '問', q], ['計算練習', '問', t], ['公式カード', '枚', c]]);
+async function importPack(data, file) {
+  const r = await putPack(data, file);
+  if (!r) return false;
+  importReport(r.parts);
   viewSettings();
   return true;
 }
+// 取り込みの中身だけ（知らせ・画面の描き直しはしない）。file は Drive のファイル（id・modifiedTime）。入らなければ null
+async function putPack(data, file) {
+  const v = packVer(data);
+  const q = Array.isArray(data.questions) && data.questions.length ? applyQuestions(data.questions, v) : null;
+  const t = Array.isArray(data.templates) && data.templates.length && typeof calcApply === 'function' ? calcApply(data.templates, v) : null;
+  const c = Array.isArray(data.cards) && data.cards.length ? applyCards(data.cards, v) : null;
+  if (!q && !t && !c) { toast('パックの中身が空でした'); return null; }
+  if (q) store.touch('questions');
+  if (t) store.touch('calcTemplates');
+  if (c) store.touch('cards');
+  if (!(await store.flush())) return null;
+  const parts = [['問題', '問', q], ['計算練習', '問', t], ['公式カード', '枚', c]];
+  const ui = store.d.ui;
+  ui.lastPack = { title: data.title || '', createdAt: data.createdAt || '', at: Date.now(), old: parts.reduce((n, p) => n + (p[2] ? p[2].old : 0), 0) };
+  if (file && file.id) {
+    // Drive の一覧に「取り込み済み」を出すための控え。中の問題をいくつか覚えておき、端末から消えていたら「まだ」に戻す
+    const pick = (kind, list, map) => {
+      const ids = (Array.isArray(list) ? list : []).map((x) => x && String(x.id)).filter((id) => map[id]);
+      return [...new Set([ids[0], ids[ids.length >> 1], ids[ids.length - 1]])].filter(Boolean).map((id) => [kind, id]);
+    };
+    const s = [...pick('q', data.questions, store.d.questions), ...pick('t', data.templates, typeof calcData === 'function' ? calcData().templates : {}), ...pick('c', data.cards, store.d.cards)];
+    ui.packs = Object.assign({}, ui.packs, { [file.id]: { v, mod: file.modifiedTime || '', at: Date.now(), s } });
+  }
+  store.save();
+  return { parts, v };
+}
 
-function applyQuestions(list) {
-  const errors = [];
-  let added = 0; let updated = 0; let bmAdded = 0;
+function applyQuestions(list, v = 0) {
+  const r = newCounts(); r.bm = 0;
   list.forEach((q, i) => {
     const err = validateQuestion(q, i);
-    if (err) { errors.push(err); return; }
+    if (err) { r.errors.push(err); return; }
     const clean = {
       id: q.id, subject: String(q.subject), unit: q.unit ? String(q.unit) : '', source: q.source ? String(q.source) : '',
       no: normNo(q.no),
@@ -2260,17 +2411,14 @@ function applyQuestions(list) {
     if (!clean.kind) delete clean.kind;
     if (!clean.figures.length) delete clean.figures;
     if (!clean.explanationFigures.length) delete clean.explanationFigures;
-    if (store.d.questions[q.id]) updated++;
-    else {
-      added++;
-      // 問題ファイルで bookmark: true の問題は、初めて取り込んだときだけブックマークする
-      if (q.bookmark === true && !store.d.bookmarks.includes(q.id)) { store.d.bookmarks.push(q.id); bmAdded++; }
-    }
-    store.d.questions[q.id] = clean;
+    const how = putItem(store.d.questions, clean, v);
+    r[how] += 1;
+    // 問題ファイルで bookmark: true の問題は、初めて取り込んだときだけブックマークする
+    if (how === 'added' && q.bookmark === true && !store.d.bookmarks.includes(q.id)) { store.d.bookmarks.push(q.id); r.bm += 1; }
   });
   qVersion += 1;
   foldAliases(); // 代表があとから入ったときも、別名で解いた記録を代表にまとめる（v1.31.0）
-  return { added, updated, errors, bm: bmAdded };
+  return r;
 }
 
 function canShareFiles() {
@@ -2442,22 +2590,7 @@ function applyImported(remote) {
   store.d.history.sort((a, b) => a.at - b.at);
   const byQ = new Map();
   add.forEach((h) => { if (!byQ.has(h.id)) byQ.set(h.id, []); byQ.get(h.id).push(h); });
-  byQ.forEach((news, id) => {
-    const p = Object.assign({ n: 0, ok: 0, streak: 0, weak: false }, store.d.progress[id] || {});
-    const all = store.d.history.filter((h) => h.id === id); // 時刻順
-    const clean = (h) => h.ok && !h.unsure; // △（自信なし）は正解に数えるが、連続正解は 0 に戻す
-    const hasNg = all.some((h) => !clean(h));
-    let tail = 0;
-    for (let i = all.length - 1; i >= 0 && clean(all[i]); i--) tail += 1;
-    p.n += news.length;
-    p.ok += news.filter((h) => h.ok).length;
-    // 履歴に誤答があれば、最後の誤答からの連続正解で決める。誤答が無ければ、前の状態に正解が続いたものとして扱う
-    p.streak = hasNg ? tail : p.streak + news.length;
-    p.weak = (hasNg || p.weak) && p.streak < CLEAR_STREAK;
-    const last = all[all.length - 1];
-    if (!p.at || last.at >= p.at) { p.last = last.ok ? 'ok' : 'ng'; p.unsure = !!(last.ok && last.unsure); p.at = last.at; }
-    store.d.progress[id] = p;
-  });
+  byQ.forEach((news, id) => addProg(id, news));
   store.save();
   return add.length;
 }
@@ -2670,14 +2803,20 @@ async function restoreBackup(text) {
     return;
   }
   const n = Object.keys(data.data.questions || {}).length;
-  if (!confirm(`バックアップ（${n}問）で今のデータを置き換えます。よろしいですか？`)) return;
+  if (!confirm(`今の学習記録を、バックアップ（${n}問）のものに置き換えます。問題は、今の端末のほうが新しければそのまま残します。よろしいですか？`)) return;
   const dev = store.d.ui.deviceId;
+  const now = store.d;
   store.d = normalize(data.data);
   if (dev) store.d.ui.deviceId = dev; // 別の端末のバックアップを読んでも、この端末の印はそのまま
+  // 古いバックアップで、新しい問題を消さない・戻さない（v1.36.0）
+  const kept = keepNewer(store.d.questions, now.questions) + keepNewer(store.d.cards, now.cards)
+    + (now.calc && typeof calcData === 'function' ? keepNewer(calcData().templates, now.calc.templates) : 0);
+  if (now.ui.packs) store.d.ui.packs = Object.assign({}, store.d.ui.packs, now.ui.packs);
+  qVersion += 1;
   foldAliases();
   store.touch('all');
   if (!(await store.flush())) return;
-  toast('バックアップを読み込みました');
+  toast(`バックアップを読み込みました${kept ? `（新しい問題・カード ${kept}件は今の端末のものを残しました）` : ''}`);
   viewSettings();
 }
 
