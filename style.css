@@ -597,6 +597,22 @@ details summary { cursor: pointer; font-size: 14px; color: var(--accent); margin
 .drive-busy { margin: 12px 0 0; font-size: 14px; color: var(--ink-3); }
 .drive-err { margin: 12px 0 0; font-size: 14px; color: var(--ng); }
 
+/* 自動で送る・復旧・端末の保護（v1.37.0） */
+.auto:empty { display: none; }
+.auto { margin: 0 0 14px; }
+.auto p { margin: 0 0 8px; font-size: 13px; }
+.auto-ok { color: var(--ink-3); }
+.auto-ok a { color: inherit; }
+.auto-ng { color: var(--ng); }
+.keep { font-size: 14px; }
+.keep-ok { color: var(--ok); }
+.keep-ng { color: var(--ng); }
+.restore-rows { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; font-size: 14px; }
+.restore-rows li { overflow-wrap: anywhere; }
+.restore-rows b { margin-right: 8px; }
+.restore-rows .ok b { color: var(--ok); }
+.restore-rows .ng b { color: var(--ng); }
+
 /* 選択肢の○✕一覧 */
 .judge { margin: 14px 0; padding: 14px 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
 .judge h2 { font-size: .95rem; margin: 0 0 8px; color: var(--ink-2); }
