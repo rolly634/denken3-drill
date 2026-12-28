@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.36.0';
+const APP_VERSION = '1.37.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -43,6 +43,8 @@ const DB_STORE = 'kv';
 const BIG_PARTS = ['questions', 'cards', 'calcTemplates'];
 // 画面を閉じる瞬間は IndexedDB の書き込みが間に合わないことがあるので、学習記録だけ localStorage にも控えておく
 const PENDING_KEY = 'denken3-drill:pending';
+// IndexedDB を使ったことのある端末の印。あるのに開けないときは「空」ではなく「読めない」とみなす（v1.37.0）
+const IDB_USED_KEY = 'denken3-drill:idb';
 
 function idbOpen() {
   return new Promise((resolve, reject) => {
@@ -64,11 +66,26 @@ const store = {
   chain: Promise.resolve(true),
   migrated: false,   // localStorage から引っ越したばかりか
   failed: false,
+  // 保存してあるはずの記録を読めなかった（v1.37.0）。空のデータで上書きしないよう、開き直すまで何も書かない
+  readFailed: false,
   async load() {
+    this.readFailed = false;
     try { this.db = await idbOpen(); } catch (e) { this.db = null; }
+    let used = false;
+    try { used = !!localStorage.getItem(IDB_USED_KEY); } catch (e) { /* noop */ }
+    if (!this.db && used) { try { this.db = await idbOpen(); } catch (e) { this.db = null; } }
     let raw = null;
     if (this.db) {
-      try { raw = await this.readAll(); } catch (e) { raw = null; }
+      for (let i = 0; ; i++) {
+        try { raw = await this.readAll(); this.readFailed = false; break; } catch (e) {
+          this.readFailed = true;
+          if (i >= 2) break;
+          try { this.db.close(); } catch (e2) { /* noop */ }
+          try { this.db = await idbOpen(); } catch (e2) { /* 次の読み込みで失敗として数える */ }
+        }
+      }
+      if (this.readFailed) { this.d = normalize(null); return; }
+      try { localStorage.setItem(IDB_USED_KEY, '1'); } catch (e) { /* noop */ }
       let pend = null;
       try { pend = JSON.parse(localStorage.getItem(PENDING_KEY)); } catch (e) { pend = null; }
       if (raw && pend && pend.state) {
@@ -93,6 +110,7 @@ const store = {
       }
     } else {
       try { raw = JSON.parse(localStorage.getItem(KEY)); } catch (e) { raw = null; }
+      if (!raw && used) this.readFailed = true;
     }
     this.d = normalize(raw);
   },
@@ -100,8 +118,8 @@ const store = {
     const tx = this.db.transaction(DB_STORE, 'readonly');
     const os = tx.objectStore(DB_STORE);
     const [state, questions, cards, tpls] = await Promise.all(['state', ...BIG_PARTS].map((k) => idbReq(os.get(k))));
-    if (!state) return null;
-    const d = state;
+    if (!state && !questions && !cards && !tpls) return null;
+    const d = state || {}; // 学習記録だけ無くなっていても、問題は使う（v1.37.0）
     d.questions = questions || {};
     d.cards = cards || {};
     if (tpls) { d.calc = d.calc && typeof d.calc === 'object' ? d.calc : {}; d.calc.templates = tpls; }
@@ -119,6 +137,7 @@ const store = {
   // 今たまっている変更をすぐ書く。成功したら true
   flush() {
     clearTimeout(this.timer);
+    if (this.readFailed) return Promise.resolve(false);
     this.dirty.add('state');
     const parts = [...this.dirty];
     this.dirty.clear();
@@ -134,7 +153,7 @@ const store = {
   },
   // 閉じる直前：学習記録（小さい部分）だけ localStorage に同期的に控えてから書き出す
   stash() {
-    if (!this.db) return;
+    if (!this.db || this.readFailed) return;
     try { localStorage.setItem(PENDING_KEY, JSON.stringify({ t: Date.now(), state: this.stateOnly() })); } catch (e) { /* noop */ }
   },
   stateOnly() {
@@ -194,7 +213,7 @@ const storeChannel = 'BroadcastChannel' in window ? new BroadcastChannel('denken
 if (storeChannel) {
   storeChannel.onmessage = async () => {
     if (!store.db || store.dirty.size) return;
-    try { const raw = await store.readAll(); if (raw) { store.d = normalize(raw); render(); } } catch (e) { /* noop */ }
+    try { const raw = await store.readAll(); if (raw) { store.readFailed = false; store.d = normalize(raw); render(); } } catch (e) { /* noop */ }
   };
 }
 window.addEventListener('pagehide', () => { if (store.d) { curPause(store.d.session && store.d.session.cur); store.stash(); store.flush(); } });
@@ -225,6 +244,41 @@ function normalize(raw) {
     // 計算練習（calc.js）。中身の整形は calc.js の calcData() で行う
     calc: d.calc && typeof d.calc === 'object' ? d.calc : null,
   };
+}
+
+/* ---------------- 記録を消えにくくする（v1.37.0） ----------------
+   ブラウザに「容量が足りなくなっても、この保存データを勝手に消さないで」と頼む（storage.persist）。
+   断られることがあるので、結果を覚えて画面に出す。'yes' 保護あり／'no' 断られた／'none' 頼めないブラウザ／'' まだ聞いていない */
+let keepState = '';
+async function askPersist() {
+  const s = navigator.storage;
+  if (!s || !s.persist || !s.persisted) keepState = 'none';
+  else {
+    try { keepState = (await s.persisted()) || (await s.persist()) ? 'yes' : 'no'; } catch (e) { keepState = 'no'; }
+  }
+  document.querySelectorAll('[data-slot="persist"]').forEach((el) => { el.innerHTML = persistHTML(); });
+  if (typeof driveAutoPaint === 'function') driveAutoPaint();
+  return keepState;
+}
+function persistHTML() {
+  if (keepState === 'yes') return '<b class="keep-ok">端末の保護：あり</b> 容量が足りなくなっても、ブラウザが勝手に消すことはありません。自分で閲覧データを消したり、アプリを削除したりしたときは消えます。';
+  if (keepState === 'no') {
+    return `<b class="keep-ng">端末の保護：まだ</b> ブラウザに頼みましたが、断られました。ホーム画面に追加したアイコンから開いて何日か使うと、通りやすくなります。アプリを開くたびに自動で頼み直します。
+      <button class="linkbtn" data-act="ask-persist">いま頼み直す</button>`;
+  }
+  if (keepState === 'none') return '<b class="keep-ng">端末の保護：頼めません</b> このブラウザには、保存データの保護を頼む機能がありません。';
+  return '端末の保護：確かめています…';
+}
+// この端末が空か（消えた・別のブラウザで開いた・初めて使う）。復旧の途中もここに入る
+function isBlank() {
+  const d = store.d;
+  if (store.readFailed) return false;
+  if (d.ui.restorePending || !Object.keys(d.questions).length) return true;
+  return !d.history.length && !Object.keys(d.progress).length && !d.ui.historyClearedAt && !d.ui.lastSync;
+}
+function readFailedHTML() {
+  return `<div class="callout" id="read-failed"><p><b>この端末の記録を読めませんでした。</b>消えたとは限りません。アプリを一度閉じて、開き直してください。それまでは、残っている記録を守るため、この端末には何も保存しません。</p>
+      <button class="btn primary block" data-act="reload">開き直す</button></div>`;
 }
 
 /* ---------------- helpers ---------------- */
@@ -786,8 +840,10 @@ function viewHome() {
       <div class="stat"><b>${answered.length}</b><span>回答済み</span></div>
       <div class="stat"><b>${answered.length ? pct(lastOk, answered.length) + '<small style="font-size:13px">%</small>' : '–'}</b><span>直近の正答率</span></div>
     </section>
-    ${qs.length ? '' : `<div class="callout"><p>まだ問題がありません。Claude が作った問題ファイル（.json）を取り込むと演習を始められます。</p>
-      <a class="btn primary block" href="#/settings">${I.upload}問題を取り込む</a></div>`}
+    ${store.readFailed ? readFailedHTML() : typeof driveRestoreHTML === 'function' ? driveRestoreHTML() : ''}
+    ${qs.length || store.readFailed ? '' : `<div class="callout"><p>まだ問題がありません。Claude が作った問題ファイル（.json）を取り込むと演習を始められます。</p>
+      <a class="btn block" href="#/settings">${I.upload}問題を取り込む</a></div>`}
+    ${typeof driveAutoSlot === 'function' ? driveAutoSlot('home') : ''}
     <nav class="menu">
       <a class="menu-item ${resumeOn ? 'primary' : ''}" href="#/resume" aria-disabled="${!resumeOn}">
         <span class="ic">${I.resume}</span><span class="tx"><b>続きから</b><span>${resumeSub}</span></span></a>
@@ -1174,6 +1230,7 @@ function viewPlay() {
   if (!s) { go('#/'); return; }
   const q = ensureCur(s);
   if (!q) { finishSession(); return; }
+  if (typeof driveAutoOn === 'function' && driveAutoOn()) driveWarm();
   const c = s.cur;
   curResume(c);
   const multi = q.blanks.length > 1;
@@ -1393,7 +1450,10 @@ function toggleUnsure(q) {
     }
   }
   const h = Array.isArray(store.d.history) ? [...store.d.history].reverse().find((x) => x.id === q.id && x.at === c.at) : null;
-  if (h) { if (on) h.unsure = true; else delete h.unsure; }
+  if (h) {
+    if (on) h.unsure = true; else delete h.unsure;
+    if (typeof driveUnsendFrom === 'function') driveUnsendFrom(h.at); // 送ったあとに付けた △ も、もう一度送る（v1.37.0）
+  }
   store.save();
 }
 function keepActiveVisible(smooth = true) {
@@ -1718,6 +1778,9 @@ function finishSession() {
     store.d.session = null;
     store.save();
   }
+  // 解き終わるたびに自動で Drive に送る（v1.37.0）。押した流れの中で呼ぶ（ログイン画面が要るとき、あとからだと止められる）
+  if (typeof driveAuto === 'function') driveAuto({ ask: true });
+  if (keepState === 'no') askPersist();
   go('#/done');
 }
 
@@ -1739,6 +1802,7 @@ function viewDone() {
         ${weakN ? `<a class="btn" href="#/weak">${I.target}苦手克服へ（${weakN}問）</a>` : ''}
         <a class="btn" href="#/">トップへ戻る</a>
       </div>
+      ${typeof driveAutoSlot === 'function' ? driveAutoSlot('done') : ''}
       ${canSend ? '<p class="lead small">番号・選んだ答え・正誤・△・スキップ・かかった時間をまとめてコピーします。かおりのチャットに貼ってください。</p><div id="kaori-out"></div>' : ''}
     </div>`;
   $('[data-act="kaori"]')?.addEventListener('click', () => copyKaori(l, $('#kaori-out')));
@@ -2154,6 +2218,7 @@ function viewSettings() {
     <section class="section" id="backup">
       <h2>バックアップ</h2>
       <p>問題・学習記録・ブックマークは、この端末のブラウザの中に保存されています。<span data-slot="usage">使用量を調べています…</span></p>
+      <p class="keep" data-slot="persist">${persistHTML()}</p>
       <p>ブラウザのデータを消すとすべて失われるので、ときどきバックアップを保存しておいてください。${lastBackupText()}</p>
       ${drv ? `<button class="btn primary block" data-drive="backup">${I.upload}Drive にバックアップ</button>${driveStatusHTML('backup')}`
     : share ? `<button class="btn primary block" data-act="share">${I.upload}共有して保存（Google Drive など）</button>`
@@ -2254,6 +2319,7 @@ function viewSettings() {
   $('[data-act="reset-all"]').addEventListener('click', () => {
     if (!confirm('問題・学習記録・ブックマークをすべて消します。元に戻せません。よろしいですか？')) return;
     { const dev = store.d.ui.deviceId; store.d = normalize(null); store.d.ui.historyClearedAt = Date.now(); if (dev) store.d.ui.deviceId = dev; }
+    store.readFailed = false; // 読めなくなった保存データも、ここで作り直せる
     store.touch('all'); store.flush(); toast('すべてのデータを消しました'); viewSettings();
   });
 }
@@ -2439,9 +2505,7 @@ async function showUsage() {
   let txt = '';
   try {
     const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate() : null;
-    const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
     if (est && est.usage != null) txt = `使用量 ${fmtBytes(est.usage)}${est.quota ? `（使える量の目安 ${fmtBytes(est.quota)}）` : ''}。`;
-    txt += persisted ? 'ブラウザが自動で消さないよう保護されています。' : '';
   } catch (e) { /* noop */ }
   el.textContent = txt;
 }
@@ -2706,7 +2770,7 @@ function sinceSectionHTML() {
   // ふだん押すのは 1 つだけ（v1.27.0）。Drive があれば「Drive に送る」（同期・新しい解答のファイル・共有用ファイルを一度に）。
   const main = drv
     ? `<button class="btn primary block" data-act="drive-since" data-area="since">${I.upload}新しい解答を Drive に送る</button>
-      <p class="fine left">これ 1 つで、もう 1 台の記録をそろえ、新しい分を「denken3-drill」フォルダに置き${ui.kaoriFileId ? '、かおりと Claude が読む共有用ファイルも直近7日に更新します' : 'ます'}。</p>`
+      <p class="fine left">${typeof driveAutoOn === 'function' && driveAutoOn() ? 'ふだんは解き終わるたびに自動で送るので、押さなくて大丈夫です。押すと、' : 'これ 1 つで、'}もう 1 台の記録をそろえ、新しい分を「denken3-drill」フォルダに置き${ui.kaoriFileId ? '、かおりと Claude が読む共有用ファイルも直近7日に更新します' : 'ます'}。</p>`
     : share ? `<button class="btn primary block" data-act="share-since">${I.upload}新しい解答を共有</button>`
       : `<button class="btn primary block" data-act="export-since">${I.download}新しい解答を書き出す</button>`;
   const others = [
@@ -2718,6 +2782,7 @@ function sinceSectionHTML() {
       <p data-slot="since-n"><b>${n}件</b>（${shortStamp(from)} から今まで）</p>
       ${main}
       ${drv ? driveStatusHTML('since') : ''}
+      ${typeof driveAutoSetHTML === 'function' ? driveAutoSetHTML() : ''}
       <details class="more" id="since-more">
         <summary>ほかの出し方・始まりの時刻</summary>
         ${others ? `<div class="row">${others}</div>` : ''}
@@ -2836,9 +2901,14 @@ const routes = {
   cplay: viewCardPlay,
   cdone: viewCardDone,
 };
+let shownRoute = '';
 function render() {
   app().style.paddingBottom = '';
   const r = location.hash.replace(/^#\/?/, '').split('?')[0];
+  // 途中で問題の画面を離れたときも、ログインが生きていれば送る（ログイン画面は出さない。v1.37.0）
+  if (shownRoute === 'play' && r !== 'play' && r !== 'done' && typeof driveAuto === 'function') driveAuto();
+  if (r && typeof drive !== 'undefined') drive.restore = null; // 復旧の結果は、トップを離れたら消す
+  shownRoute = r;
   if (r !== 'play' && store.d) curPause(store.d.session && store.d.session.cur); // 問題の画面を離れたら時間を止める
   (routes[r] || viewHome)();
   if (r !== 'resume' && r !== 'calcplay') window.scrollTo(0, 0);
@@ -2853,6 +2923,8 @@ document.addEventListener('click', (e) => {
   else if (act === 'zoom') { if (!el.closest('.choice')) openZoom(el); }
   else if (act === 'prev') { prevQuestion(); }
   else if (act === 'to-calc') { if (typeof calcStart === 'function') calcStart(el.dataset.id, false, el.dataset.q); }
+  else if (act === 'reload') { location.reload(); }
+  else if (act === 'ask-persist') { askPersist().then((k) => toast(k === 'yes' ? '保護されました' : 'まだ断られています。記録は Drive に送ってあれば戻せます', 4000)); }
   else if (act === 'similar') { queueSimilar(el.dataset.id); }
   else if (act === 'csubject') {
     store.d.ui.cardSubject = el.dataset.v; store.save(); render();
@@ -2893,7 +2965,7 @@ async function boot() {
   try { localStorage.removeItem('denken3-drill:secret'); } catch (e) { /* 前の版のギャル先生の API キーを消す */ }
   if (store.migrated) toast('保存のしかたを新しくしました（データはそのまま引き継いでいます）');
   // ブラウザが勝手にデータを消さないようにお願いする
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  askPersist();
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').then((reg) => {
       // アプリに戻ってきたときにも新しい版がないか確かめる

@@ -38,6 +38,7 @@ class Page:
     """1 テスト 1 コンテキスト（保存領域もテストごとにまっさら）。"""
 
     def __init__(self, browser, **kw):
+        self.browser = browser
         self.ctx = browser.new_context(viewport={"width": 390, "height": 844}, accept_downloads=True, **kw)
         self.ctx.route("https://accounts.google.com/**", lambda r: r.fulfill(body="", content_type="text/javascript"))
         self.pg = self.ctx.new_page()
@@ -1688,6 +1689,348 @@ def drive_bulk_import(P):
     got.clear()
     P.pg.click('[data-drive="all"]'); P.pg.wait_for_timeout(900)
     assert got == ["A", "B"] and P.js(VERS) == ["新"] * 4 and P.js(st)["B"] == "done"
+
+
+class FakeDrive:
+    """本物の Drive の代わり（v1.37.0）。2 台のページで同じものを使えば、2 台の書き合いを確かめられる。"""
+    FOLDER = "application/vnd.google-apps.folder"
+
+    def __init__(self):
+        self.f, self.n, self.log = {}, 0, []
+        self.fail = {}             # id → 返す状態（中身を読むとき）
+        self.f["F1"] = {"id": "F1", "name": "denken3-drill", "mimeType": self.FOLDER, "parents": ["root"], "version": 1}
+
+    def put(self, name, body, fid=None, **kw):
+        self.n += 1
+        fid = fid or f"N{self.n}"
+        self.f[fid] = dict({"id": fid, "name": name, "parents": ["F1"], "body": body if isinstance(body, str) else json.dumps(body, ensure_ascii=False), "version": 1,
+                            "createdTime": f"2026-12-01T00:00:{self.n:02d}Z", "modifiedTime": f"2026-12-26T00:00:{self.n:02d}Z", "shared": False}, **kw)
+        return fid
+
+    def named(self, name):
+        return [x for x in self.f.values() if x["name"].startswith(name)]
+
+    def sync(self):
+        return json.loads(self.named("denken3-回答履歴_同期.json")[0]["body"])
+
+    def _find(self, q):
+        import re
+        out = [x for x in self.f.values()]
+        m = re.search(r"name='([^']*)'", q)
+        if m: out = [x for x in out if x["name"] == m[1]]
+        m = re.search(r"name contains '([^']*)'", q)
+        if m: out = [x for x in out if x["name"].startswith(m[1])]
+        m = re.search(r"'([^']*)' in parents", q)
+        if m: out = [x for x in out if m[1] in x["parents"]]
+        if "'me' in owners" in q: out = [x for x in out if not x.get("foreign")]
+        if "mimeType!=" in q: out = [x for x in out if x.get("mimeType") != self.FOLDER]
+        if "mimeType='" in q: out = [x for x in out if x.get("mimeType") == self.FOLDER]
+        return [{k: v for k, v in x.items() if k not in ("body", "foreign")} | {"version": str(x["version"])} for x in out]
+
+    def __call__(self, route):
+        req = route.request
+        u = urllib.parse.urlparse(req.url)
+        qs = urllib.parse.parse_qs(u.query)
+        ok = lambda o: route.fulfill(body=o if isinstance(o, str) else json.dumps(o, ensure_ascii=False), content_type="application/json")
+        fid = u.path.split("/files/")[1] if "/files/" in u.path else ""
+        if "/permissions" in u.path:
+            return route.fulfill(status=404, body="{}", content_type="application/json")
+        if req.method == "GET" and not fid:
+            return ok({"files": self._find(qs.get("q", [""])[0])})
+        if req.method == "GET":
+            if fid in self.fail: return route.fulfill(status=self.fail[fid], body="{}", content_type="application/json")
+            if fid not in self.f: return route.fulfill(status=404, body="{}", content_type="application/json")
+            x = self.f[fid]
+            return ok(x["body"]) if qs.get("alt") == ["media"] else ok({k: v for k, v in x.items() if k != "body"} | {"version": str(x["version"])})
+        if req.method == "PATCH":
+            x = self.f[fid]
+            x["body"] = req.post_data; x["version"] += 1
+            self.log.append(("PATCH", x["name"]))
+            return ok({"id": fid, "version": str(x["version"])})
+        if req.method == "POST" and "upload/" in u.path:
+            raw = (req.post_data_buffer or b"").decode("utf-8", "replace")
+            meta = json.loads(raw.split("\r\n\r\n")[1].split("\r\n--")[0])
+            nid = self.put(meta["name"], raw.split("\r\n\r\n")[2].rsplit("\r\n--", 1)[0], parents=meta.get("parents", ["root"]))
+            self.log.append(("POST", meta["name"]))
+            return ok({"id": nid})
+        return ok({"files": []})
+
+
+LIVE = "()=>{ drive.token='tok'; drive.exp=Date.now()+3600000; drive.confirmWait=0; }"  # ログインが生きている
+KEY = "AIzaTEST_key-0123456789abcdef"
+
+
+def _use(P, D):
+    P.ctx.route("https://www.googleapis.com/**", D)
+
+
+def _ans(qid, at, ok=True, dev="dOTHER"):
+    return {"id": qid, "at": at, "ok": ok, "picks": [1], "results": [ok], "mode": "output", "subject": "理論", "device": dev}
+
+
+def _solve(P, qid="t-q1", ok=True):
+    """1 問だけの演習を始めて、答えて、終わりまで押す。"""
+    P.js("([id,ok])=>{ startSession('list',[id]); const q=store.d.questions[id]; viewPlay(); store.d.session.cur.picks=q.blanks.map((b)=>ok?b.answer:(b.answer+1)%b.choices.length); grade(q); }", [qid, ok])
+    P.js("()=>nextQuestion()")
+
+
+@test
+def auto_send_after_session(P):
+    # 解き終わるたびに自動で送る：ログインが生きていればそのまま、無ければ閉じるだけのログイン画面を 1 回、だめなら件数と理由を出す
+    import time
+    now = int(time.time() * 1000)
+    D = FakeDrive()
+    D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "history": [_ans("t-q2", now - 90000, False)]}, fid="S1")
+    _use(P, D)
+    P.paste(F.pack_file())
+    # 一度も Drive とそろえていない端末では、勝手にログイン画面を出さない。送っていないことと、送るボタンは出す
+    P.js("()=>{ window.__asks=[]; window.google={accounts:{oauth2:{initTokenClient:(o)=>({requestAccessToken:(p)=>{ window.__asks.push(p||null); window.__o=o; }})}}}; }")
+    _solve(P); P.pg.wait_for_timeout(200)
+    t = P.pg.inner_text('[data-slot="auto"]')
+    assert P.js("()=>window.__asks.length") == 0 and "1件は、まだ Drive に送っていません" in t, t
+    # 送るボタンを 1 回 → ログインして送る。次からは自動
+    P.js("()=>{ drive.confirmWait=0; }")
+    P.pg.click('[data-drive="auto"]'); P.pg.wait_for_timeout(100)
+    assert P.js("()=>window.__asks") == [{"prompt": ""}], P.js("()=>window.__asks")
+    assert "送っています" in P.pg.inner_text('[data-slot="auto"]')
+    P.js("()=>window.__o.callback({access_token:'tok',expires_in:3600})"); P.pg.wait_for_timeout(700)
+    assert "全部 Drive に送ってあります" in P.pg.inner_text('[data-slot="auto"]'), P.pg.inner_text("#app")
+    assert len(D.sync()["history"]) == 2
+    # ログインが生きているあいだは、解き終わるだけで送る（何も押さない・ログイン画面も出ない）
+    _solve(P, ok=False); P.pg.wait_for_timeout(700)
+    assert len(D.sync()["history"]) == 3 and P.js("()=>window.__asks.length") == 1
+    assert P.js("()=>driveUnsent()") == 0
+    # 送ったあとに △ を付けたら、もう一度送る分に戻る
+    P.js("()=>{ startSession('list',['t-q1']); viewPlay(); const q=store.d.questions['t-q1']; store.d.session.cur.picks=[q.blanks[0].answer]; grade(q); }")
+    P.open("#/list"); P.pg.wait_for_timeout(600)  # 途中で離れても送る
+    assert len(D.sync()["history"]) == 4 and P.js("()=>driveUnsent()") == 0
+    P.js("()=>toggleUnsure(store.d.questions['t-q1'])")
+    assert P.js("()=>driveUnsent()") == 1
+    P.js("()=>driveAuto()"); P.pg.wait_for_timeout(500)
+    assert D.sync()["history"][-1].get("unsure") is True and P.js("()=>driveUnsent()") == 0
+    # ログインが切れていて、ログイン画面を閉じた → 黙らない。同じ画面を何度も出さない
+    P.js("()=>{ drive.token=''; }")
+    _solve(P); P.pg.wait_for_timeout(100)
+    assert P.js("()=>window.__asks.length") == 2
+    P.js("()=>window.__o.error_callback({type:'popup_closed'})"); P.pg.wait_for_timeout(200)
+    t = P.pg.inner_text('[data-slot="auto"]')
+    assert "まだ Drive に送っていない解答が 1件" in t and "閉じました" in t and P.pg.query_selector('[data-drive="auto"]'), t
+    _solve(P); P.pg.wait_for_timeout(200)
+    assert P.js("()=>window.__asks.length") == 2 and "2件" in P.pg.inner_text('[data-slot="auto"]')
+    P.open("#/")
+    assert "まだ Drive に送っていない解答が 2件" in P.pg.inner_text("#app")
+    # 送っている途中でログインが切れた（401）→ 送ったことにしない
+    P.js(LIVE); P.ctx.route("https://www.googleapis.com/**", lambda r: r.fulfill(status=401, body="{}", content_type="application/json"))
+    P.js("()=>driveAuto({hand:true})"); P.pg.wait_for_timeout(300)
+    assert P.js("()=>driveUnsent()") == 2 and "ログインが切れました" in P.pg.inner_text('[data-slot="auto"]')
+    # つながったら残りが入る
+    P.ctx.route("https://www.googleapis.com/**", D)
+    P.js(LIVE); P.js("()=>driveAuto()"); P.pg.wait_for_timeout(600)
+    assert len(D.sync()["history"]) == 6 and P.js("()=>driveUnsent()") == 0
+    # 切っておけば送らない
+    P.js("()=>{ store.d.ui.autoSend=false; }")
+    n = len(D.log); _solve(P); P.pg.wait_for_timeout(300)
+    assert len(D.log) == n
+
+
+@test
+def auto_send_never_shrinks_drive(P):
+    # 空の端末・ファイルが読めないとき・検索に出てこないときに、Drive の良い記録を減らさない
+    import time
+    now = int(time.time() * 1000)
+    good = [_ans("t-q1", now - 1000 * i, i % 3 > 0) for i in range(1, 41)]
+    D = FakeDrive()
+    D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "pickerKey": KEY, "history": good}, fid="S1")
+    _use(P, D)
+    P.open("#/"); P.js(LIVE)
+    # まっさらな端末からそろえる：Drive は 40 件のまま、端末に 40 件入る。空のバックアップは作らない
+    P.js("async()=>{ await driveSync(); }")
+    assert len(D.sync()["history"]) == 40 and P.js("()=>store.d.history.length") == 40
+    assert D.sync()["pickerKey"] == KEY and not D.named("denken3-backup")
+    # 消えたあと 1 問だけ解いた端末（問題は入れ直した・記録は空）から自動で送る
+    P.js("()=>{ store.d=normalize(null); store.d.ui.lastSync={at:1,imported:0,count:0,devices:1}; }")
+    P.paste(F.pack_file()); P.js(LIVE)
+    _solve(P); P.pg.wait_for_timeout(700)
+    assert len(D.sync()["history"]) == 41 and P.js("()=>store.d.history.length") == 41, len(D.sync()["history"])
+    # 読めない（500）・中身がこわれている：書かずに、まだ送っていないと出す
+    for how in ("500", "broken"):
+        keep = D.f["S1"]["body"]
+        if how == "500": D.fail["S1"] = 500
+        else: D.f["S1"]["body"] = '{"hello":1}'
+        n = len(D.log)
+        _solve(P); P.pg.wait_for_timeout(500)
+        assert len(D.log) == n, D.log[n:]
+        assert "まだ Drive に送っていない解答" in P.pg.inner_text('[data-slot="auto"]')
+        D.fail.clear(); D.f["S1"]["body"] = keep
+    # 検索に出てこないが、前に書いた id では見つかる：新しく作らず、そこに足す
+    find = D._find
+    D._find = lambda q: [] if "同期.json" in q else find(q)
+    P.js("()=>driveAuto()"); P.pg.wait_for_timeout(600)
+    D._find = find
+    assert len(D.named("denken3-回答履歴_同期.json")) == 1 and len(D.sync()["history"]) == 43
+    # 見つからないあいだに別の端末が作っていた：上書きせず 2 つ目を作り、次で合わせる
+    del D.f["S1"]
+    def late():
+        D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "history": [_ans("t-q2", now - 5)]}, fid="S2")
+    seen = []
+    def find2(q):
+        if "同期.json" in q and not seen:
+            seen.append(1); late(); return []
+        return find(q)
+    D._find = find2
+    _solve(P); P.pg.wait_for_timeout(700)
+    D._find = find
+    assert len(D.named("denken3-回答履歴_同期.json")) == 2 and len(json.loads(D.f["S2"]["body"])["history"]) == 1
+    _solve(P); P.pg.wait_for_timeout(700)
+    assert len(json.loads(D.f["S2"]["body"])["history"]) == 46, len(json.loads(D.f["S2"]["body"])["history"])
+    # だれかが同じ名前のファイルを共有してきても、読まない・書かない
+    D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "history": [_ans("evil", now)]}, fid="X1", foreign=True, createdTime="2026-01-01T00:00:00Z")
+    _solve(P); P.pg.wait_for_timeout(700)
+    assert KEY not in D.f["X1"]["body"] and not P.js("()=>store.d.history.some((h)=>h.id==='evil')")
+    # 同期ファイルが共有されていたら、キーを入れない（解答は送る）
+    P.js("(k)=>{ store.d.ui.pickerKey=k; }", KEY); D.f["S2"]["shared"] = True
+    _solve(P); P.pg.wait_for_timeout(700)
+    b = json.loads(D.f["S2"]["body"])
+    assert "pickerKey" not in b and len(b["history"]) == 48, len(b["history"])
+
+
+@test
+def two_devices_send_together(P):
+    # 2 台が同時に送る：書く直前・書いた直後に割りこまれても、どちらの解答も残る
+    import time
+    now = int(time.time() * 1000)
+    D = FakeDrive()
+    D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "history": []}, fid="S1")
+    Q = Page(P.browser)
+    try:
+        for X in (P, Q):
+            _use(X, D); X.paste(F.pack_file()); X.js(LIVE)
+            X.js("()=>{ store.d.ui.lastSync={at:1,imported:0,count:0,devices:1}; store.d.ui.syncBackup='x'; }")
+        assert P.js("()=>deviceId()") != Q.js("()=>deviceId()")
+        # Q が書いた直後に、Q の分を知らない P の書き込みが届いて上書きした → Q が見直しで気づいて、合わせて書き直す
+        P.js("()=>{ store.d.ui.autoSend=false; }"); _solve(P, "t-q1")
+        late = {"format": "denken3-drill/sync-v1", "history": P.js("()=>answersOnly(store.d.history)")}
+        Q.js("()=>{ drive.confirmWait=400; }")
+        _solve(Q, "t-q2"); Q.pg.wait_for_timeout(250)
+        assert [h["id"] for h in D.sync()["history"]] == ["t-q2"], D.sync()
+        D.f["S1"]["body"] = json.dumps(late); D.f["S1"]["version"] += 1
+        Q.pg.wait_for_timeout(1500)
+        ids = sorted(h["id"] for h in D.sync()["history"])
+        assert ids == ["t-q1", "t-q2"], ids
+        assert Q.js("()=>driveUnsent()") == 0 and Q.js("()=>store.d.history.length") == 2
+        # P もあとから送る：二重にならない
+        P.js("()=>{ store.d.ui.autoSend=true; }"); P.js("()=>driveAuto()"); P.pg.wait_for_timeout(500)
+        assert P.js("()=>driveUnsent()") == 0 and P.js("()=>store.d.history.length") == 2
+        # 交互に送っても減らない・二重にならない
+        for X in (P, Q): X.js("()=>{ drive.confirmWait=0; }")
+        for i in range(3):
+            _solve(P, "t-q1", ok=i % 2 == 0); P.pg.wait_for_timeout(400)
+            _solve(Q, "t-q2"); Q.pg.wait_for_timeout(400)
+        assert len(D.sync()["history"]) == 8 and Q.js("()=>store.d.history.length") == 8
+        keys = [(h["id"], h["at"]) for h in D.sync()["history"]]
+        assert len(set(keys)) == 8
+    finally:
+        Q.close()
+
+
+@test
+def restore_blank_device(P):
+    # 空の端末：1 回のボタンで、記録・ブックマークなど・キー・問題が戻る。Drive には何も書かない。画面にキーを出さない
+    import time
+    now = int(time.time() * 1000)
+    D = FakeDrive()
+    hist = [_ans("t-q1", now - 5000, False), _ans("t-q1", now - 4000, True), _ans("t-q2", now - 3000, False)]
+    D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "pickerKey": KEY, "kaoriFileId": "K1", "kaoriFileName": "denken3-回答_最新_共有用.json", "history": hist}, fid="S1")
+    D.put("denken3-端末の控え_dOLD.json", {"format": "denken3-drill/keep-v1", "device": "dOLD", "data": {"bookmarks": ["t-q2"], "skips": [{"id": "t-q1", "at": now - 9000}], "cprog": {"c-1": {"n": 2, "ok": 1, "last": "ok"}}, "calcStats": {"z-calc": {"n": 3, "clean": 1, "last": "clean"}}, "ui": {"showKotan": False, "orderText": "T001"}}})
+    D.put("denken3-pack_A.json", F.pack_file(), fid="PA")
+    D.put("denken3-pack_B.json", _gpack("新", NEW), fid="PB")
+    before = {k: v.get("body") for k, v in D.f.items()}
+    _use(P, D)
+    P.open("#/")
+    assert P.pg.query_selector('#restore [data-drive="restore"]')
+    P.js(LIVE)
+    # 途中でパックが 1 つ読めない → 残りは入れて、続きから戻せる
+    D.fail["PB"] = 500
+    P.pg.click('[data-drive="restore"]'); P.pg.wait_for_timeout(1200)
+    t = P.pg.inner_text("#restore")
+    assert "戻している途中" in t and "denken3-pack_B.json" in t and "解答 3件" in t and P.pg.query_selector('[data-drive="restore"]'), t
+    assert P.js("()=>store.d.history.length") == 3 and P.js("()=>!!store.d.questions['t-q1']")
+    P.reload(); P.pg.wait_for_timeout(200)
+    assert "続きから戻す" in P.pg.inner_text("#restore")
+    D.fail.clear(); P.js(LIVE)
+    P.pg.click('[data-drive="restore"]'); P.pg.wait_for_timeout(1200)
+    t = P.pg.inner_text("#restore")
+    assert "戻しました" in t and not P.pg.query_selector('[data-drive="restore"]'), t
+    assert KEY not in P.pg.inner_text("#app") and KEY not in (P.toast() or "")
+    assert P.js("()=>store.d.ui.pickerKey") == KEY and P.js("()=>store.d.ui.kaoriFileId") == "K1"
+    assert P.js("()=>store.d.history.length") == 3 and P.js("()=>store.d.progress['t-q2'].weak") is True
+    assert P.js("()=>store.d.bookmarks.includes('t-q2')") and P.js("()=>store.d.skips.length") == 1
+    assert P.js("()=>store.d.cprog['c-1'].n") == 2 and P.js("()=>calcData().stats['z-calc'].n") == 3
+    assert P.js("()=>!!store.d.questions['x-q1']")
+    # Drive は読んだだけ
+    assert {k: v.get("body") for k, v in D.f.items()} == before and not D.log, D.log
+    # 戻した分は「新しい解答」「まだ送っていない」に数えない
+    assert P.js("()=>driveUnsent()") == 0 and P.js("()=>sinceHistory(sinceFrom()).length") == 0
+    P.open("#/list"); P.open("#/")
+    assert not P.pg.query_selector("#restore")
+    # 読み直しても残っている。そのまま解けば自動で送る（この端末の印は新しい）
+    P.reload(); P.js(LIVE)
+    assert P.js("()=>store.d.history.length") == 3
+    D.put("denken3-回答_最新_共有用.json", "", fid="K1")
+    _solve(P); P.pg.wait_for_timeout(900)
+    assert len(D.sync()["history"]) == 4 and len(json.loads(D.f["K1"]["body"])["history"]) == 4
+    assert len(D.named("denken3-端末の控え_")) == 2
+
+
+@test
+def restore_wrong_account_and_reset(P):
+    # 違う Google アカウントを選んだ：何も変えずに知らせる。「すべて消す」のあとも、自分で押せば戻せる
+    import time
+    now = int(time.time() * 1000)
+    P.ctx.route("https://www.googleapis.com/**", FakeDrive())
+    P.open("#/"); P.js(LIVE)
+    P.pg.click('[data-drive="restore"]'); P.pg.wait_for_timeout(600)
+    assert "見つかりませんでした" in P.pg.inner_text("#restore") and P.js("()=>drive.token") == ""
+    assert not P.js("()=>store.d.ui.restorePending") and not P.js("()=>store.d.ui.lastSync")
+    D = FakeDrive()
+    D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "history": [_ans("t-q1", now - 5000)]}, fid="S1")
+    D.put("denken3-pack_A.json", F.pack_file(), fid="PA")
+    P.ctx.route("https://www.googleapis.com/**", D)
+    P.paste(F.pack_file()); P.pg.click('[data-act="reset-all"]'); P.pg.wait_for_timeout(300)
+    P.open("#/"); P.js(LIVE)
+    P.pg.click('[data-drive="restore"]'); P.pg.wait_for_timeout(1000)
+    assert P.js("()=>store.d.history.length") == 1 and "貼って" in P.pg.inner_text("#restore")  # キーの控えが無いときは手順を出す
+
+
+@test
+def unreadable_store_not_overwritten(P):
+    # 端末の記録を一時的に読めなかった：空とみなして上書きしない。開き直せば元どおり
+    P.paste(F.pack_file())
+    P.js("()=>{ window.driveAuto=()=>{}; }")
+    _solve(P); P.js("async()=>{ await store.flush(); }")
+    P.js("async()=>{ const f=store.readAll; store.readAll=async()=>{ throw new Error('lost'); }; await store.load(); store.readAll=f; location.hash='#/'; render(); }")
+    P.pg.wait_for_timeout(200)
+    t = P.pg.inner_text("#app")
+    assert "読めませんでした" in t and not P.pg.query_selector('[data-drive="restore"]'), t
+    assert P.js("async()=>{ store.d.ui.x=1; store.save(); store.stash(); return await store.flush(); }") is False
+    P.reload(); P.pg.wait_for_timeout(200)
+    assert P.js("()=>store.d.history.length") == 1 and P.js("()=>!!store.d.questions['t-q1']")
+    assert not P.pg.query_selector("#read-failed")
+
+
+@test
+def persist_result_shown(P):
+    # 端末の保護（storage.persist）の結果を画面に出す
+    P.paste(F.pack_file())
+    fake = "(v)=>{ Object.defineProperty(navigator,'storage',{configurable:true,value:{persisted:async()=>false,persist:async()=>v,estimate:async()=>({usage:1})}}); }"
+    P.js(fake, False); P.js("async()=>{ await askPersist(); }")
+    P.open("#/settings")
+    assert "端末の保護：まだ" in P.pg.inner_text("#backup") and "断られました" in P.pg.inner_text("#backup")
+    P.js("()=>{ store.d.ui.lastSync={at:Date.now(),imported:0,count:0,devices:1}; }"); P.open("#/")
+    assert "端末の保護：まだ" in P.pg.inner_text("#app")
+    P.open("#/settings"); P.js(fake, True)
+    P.pg.click('[data-act="ask-persist"]'); P.pg.wait_for_timeout(200)
+    assert "端末の保護：あり" in P.pg.inner_text("#backup")
 
 
 @test
