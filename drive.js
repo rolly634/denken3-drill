@@ -37,7 +37,8 @@ const DRIVE_KEEP_PREFIX = 'denken3-端末の控え_';
 const PICKER_KEY_RE = /^[A-Za-z0-9_-]{20,100}$/;
 
 const drive = { token: '', exp: 0, asking: null, files: null, note: [], busy: '', err: '', area: 'import', folderId: '', saveFolderId: '', mainDenied: false,
-  autoErr: '', autoNote: '', autoHold: false, keepLast: '', restore: null, confirmWait: 2000 };
+  autoErr: '', autoNote: '', autoHold: false, keepLast: '', restore: null, confirmWait: 2000,
+  soon: null, soonWait: 1500, retry: null, retryWait: 5000 };
 
 function driveLoadGis() {
   return new Promise((resolve, reject) => {
@@ -483,7 +484,18 @@ function driveUnsent() {
   return (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at > to && !h.got).length;
 }
 // 送ったあとに中身が変わった解答（△ を付けた）を、もう一度送る分に戻す
-function driveUnsendFrom(at) { if (driveSentTo() >= at) store.d.ui.sentUpTo = at - 1; }
+function driveUnsendFrom(at) {
+  if (driveSentTo() >= at) store.d.ui.sentUpTo = at - 1;
+  if (driveKaoriTo() >= at) store.d.ui.kaoriUpTo = at - 1;
+}
+// 共有用ファイル（かおりが読む直近7日）に、まだ書けていない自分の解答の数（v1.37.1）。
+// 同期ファイルまで届いて共有用ファイルの前で止まることがあるので、別に数える。端末に残すので、開き直しても忘れない
+function driveKaoriTo() { const ui = store.d.ui; return Number(ui.kaoriUpTo) || Number(ui.lastKaori) || 0; }
+function driveKaoriLag() {
+  if (!store.d.ui.kaoriFileId) return 0;
+  const to = Math.max(driveKaoriTo(), weekStart() - 1);
+  return (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at > to && !h.got).length;
+}
 // withKey が false のときは、キーを入れない（同期ファイルが共有されているとき。v1.37.0）
 function syncPayload(remote, withKey = true) {
   const history = mergeAnswers(remote, answersOnly(Array.isArray(store.d.history) ? store.d.history : []), () => true);
@@ -506,7 +518,8 @@ async function driveConfirm(target, ver, keys) {
   const have = new Set((await driveSyncRead(target)).map((h) => { const c = canonAnswer(h); return `${c.id}|${c.at}`; }));
   return keys.every((k) => have.has(k));
 }
-async function driveSync() {
+// onWritten：同期ファイルに書けたら、見直しを待つ前に 1 回だけ呼ぶ（v1.37.1）
+async function driveSync(onWritten) {
   if (store.readFailed) throw new Error('この端末の記録を読めていないので、送るのをやめました。アプリを閉じて開き直してください');
   await store.flush();
   const ui = store.d.ui;
@@ -544,10 +557,11 @@ async function driveSync() {
     ui.syncShared = shared;
     const mine = store.d.history.filter((h) => h.at <= sentTo).map((h) => `${h.id}|${h.at}`);
     const body = JSON.stringify(payload);
-    if (!target) { target = (await driveWrite(DRIVE_SYNC_NAME, body, false)).id; break; }
+    if (!target) { target = (await driveWrite(DRIVE_SYNC_NAME, body, false)).id; if (onWritten) await onWritten(); break; }
     let ver = '';
     const res = await drivePatch(target, body);
     try { ver = String((await res.json()).version || ''); } catch (e) { /* 版が読めなければ見直しはしない */ }
+    if (onWritten && round === 0) await onWritten();
     if (await driveConfirm(target, ver, mine)) break;
     if (round >= 2) throw new Error('もう 1 台と同時に送っていたようです。少し待って、もう一度押してください');
   }
@@ -673,6 +687,7 @@ async function driveSaveKaori() {
   const payload = weekPayload();
   if (!payload) return null;
   const from = weekStart();
+  const upTo = store.d.history.reduce((t, h) => (h.got ? t : Math.max(t, h.at)), Date.now()); // ここまでの解答が payload に入っている
   driveMergeInto(payload, await driveReadAnswers(ui.kaoriFileId), (h) => h.at >= from);
   try {
     await drivePatch(ui.kaoriFileId, JSON.stringify(payload));
@@ -682,7 +697,7 @@ async function driveSaveKaori() {
     }
     throw e;
   }
-  ui.lastKaori = Date.now(); store.save();
+  ui.lastKaori = Date.now(); ui.kaoriUpTo = upTo; store.save();
   return payload;
 }
 
@@ -770,6 +785,7 @@ async function driveSaveToday() {
    やることは「記録をそろえる」と同じ（同期ファイル・共有用ファイル）＋端末の控え。
    Google のログインは約 1 時間で切れ、アプリを開き直すと無くなる（トークンは保存しない）。そのため：
    - 演習が終わったとき（押した流れの中）：ログインがなければ、閉じるだけのログイン画面を一度出してから送る
+   - 1 問答えたとき：ログインが生きていれば送る（v1.37.1。終わってすぐほかのアプリに移ると、最後にまとめて送るのでは間に合わないため）
    - 途中で問題の画面を離れた・電波が戻った・アプリに戻ってきたとき：ログインが生きているときだけ送る
    - 送れなかったとき：黙らずに、終わった画面とトップに「まだ送っていない解答 N件」と理由、送るボタンを出す
    ログイン画面が閉じられた・止められたら、アプリを開き直すまで自動では出さない（drive.autoHold）。 */
@@ -784,7 +800,8 @@ function driveWarm() {
 }
 async function driveAuto({ ask = false, hand = false } = {}) {
   if (store.readFailed || drive.busy) return;
-  if (!hand && (!driveAutoOn() || !driveUnsent())) return;
+  if (!hand && (!driveAutoOn() || !(driveUnsent() || driveKaoriLag()))) return;
+  clearTimeout(drive.retry);
   if (navigator.onLine === false) { drive.autoErr = 'いまは電波がありません。つながったら送ります'; driveAutoPaint(); return; }
   let login = null;
   if (!driveSignedIn()) {
@@ -794,9 +811,12 @@ async function driveAuto({ ask = false, hand = false } = {}) {
   drive.busy = 'Drive に送っています…'; drive.area = 'auto'; drive.err = ''; drive.autoErr = ''; drive.autoNote = ''; driveRefresh();
   try {
     if (login) await login;
-    await driveSync();
+    // 共有用ファイルは、同期ファイルの見直し（数秒待つ）より先に書く。つまずいても driveKaoriLag に残るので、あとでやり直す
+    const kaori = async () => {
+      try { await driveSaveKaori(); } catch (e) { if (/ログインが切れました/.test(e.message)) throw e; drive.autoNote = `共有用ファイルはつまずきました（${driveErrText(e)}）`; }
+    };
+    if (hand || driveUnsent()) await driveSync(kaori); else await kaori();
     drive.autoHold = false;
-    try { await driveSaveKaori(); } catch (e) { if (/ログインが切れました/.test(e.message)) throw e; drive.autoNote = `共有用ファイルはつまずきました（${driveErrText(e)}）`; }
     try { await driveSaveKeep(); } catch (e) { if (/ログインが切れました/.test(e.message)) throw e; drive.autoNote = drive.autoNote || `ブックマークなどの控えはつまずきました（${driveErrText(e)}）`; }
   } catch (e) {
     drive.autoErr = driveErrText(e);
@@ -804,7 +824,17 @@ async function driveAuto({ ask = false, hand = false } = {}) {
   }
   drive.busy = '';
   driveRefresh();
-  if (!drive.autoErr && driveUnsent() && driveSignedIn()) await driveAuto(); // 送っているあいだに解いた分
+  if (!drive.autoErr && driveUnsent() && driveSignedIn()) { await driveAuto(); return; } // 送っているあいだに解いた分
+  // 届かなかった分は、画面を開いているあいだに少し待って 1 回ずつやり直す。閉じていれば、戻ってきたときに送る（v1.37.1）
+  if ((driveUnsent() || driveKaoriLag()) && driveSignedIn() && document.visibilityState !== 'hidden') {
+    drive.retry = setTimeout(() => { if (document.visibilityState !== 'hidden') driveAuto(); }, drive.retryWait);
+    drive.retryWait = Math.min(drive.retryWait * 2, 300000);
+  } else if (!driveUnsent() && !driveKaoriLag()) drive.retryWait = 5000;
+}
+// 1 問答えたあと、少し待って送る（続けて押した分をまとめる。ログイン画面は出さない。v1.37.1）
+function driveSoon() {
+  clearTimeout(drive.soon);
+  drive.soon = setTimeout(() => { driveAuto(); }, drive.soonWait);
 }
 function driveAutoSlot(place) { return `<div class="auto" data-slot="auto" data-place="${place}">${driveAutoHTML(place)}</div>`; }
 function driveAutoPaint() { document.querySelectorAll('[data-slot="auto"]').forEach((el) => { el.innerHTML = driveAutoHTML(el.dataset.place); }); }
@@ -821,6 +851,11 @@ function driveAutoHTML(place) {
   if (n) {
     if (ui.autoSend === false && place !== 'home') return '';
     return `<p class="auto-ng">まだ Drive に送っていない解答が ${n}件あります。${esc(drive.autoErr)}</p>
+      <button class="btn block" data-drive="auto" ${drive.busy ? 'disabled' : ''}>${I.upload}いま送る</button>`;
+  }
+  const lag = driveKaoriLag();
+  if (lag) {
+    return `<p class="auto-ng">かおりが読む共有用ファイルに、まだ ${lag}件 入っていません。${esc(drive.autoNote || drive.autoErr)}</p>
       <button class="btn block" data-drive="auto" ${drive.busy ? 'disabled' : ''}>${I.upload}いま送る</button>`;
   }
   const guard = place === 'home' && typeof keepState !== 'undefined' && (keepState === 'no' || keepState === 'none') ? ' ・ <a href="#/settings">端末の保護：まだ</a>' : '';

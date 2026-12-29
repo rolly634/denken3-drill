@@ -1834,6 +1834,49 @@ def auto_send_after_session(P):
 
 
 @test
+def auto_send_reaches_shared_file(P):
+    # 12/29 に実機で起きた形：途中で一度送ったあとに解いた 2 問が、かおりが読む共有用ファイルに入らなかった。
+    # 送っている途中でほかのアプリに移ると、同期ファイルまでは届いて、共有用ファイルの前で止まることがある
+    import time
+    D = FakeDrive()
+    D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "history": []}, fid="S1")
+    D.put("denken3-回答_最新_共有用.json", "", fid="K1")
+    _use(P, D)
+    P.paste(F.pack_file()); P.js(LIVE)
+    P.js("()=>{ drive.retryWait=300; store.d.ui.lastSync={at:1,imported:0,count:0,devices:1}; store.d.ui.syncBackup='x'; store.d.ui.kaoriFileId='K1'; }")
+    shared = lambda: len(json.loads(D.f["K1"]["body"] or '{"history":[]}')["history"])
+    # 共有用ファイルの手前で通信が切れた：全部送ったことにしない・理由と送るボタンを出す
+    D.fail["K1"] = 500
+    P.js("()=>{ drive.retryWait=60000; }")
+    _solve(P); P.pg.wait_for_timeout(700)
+    assert len(D.sync()["history"]) == 1 and shared() == 0
+    t = P.pg.inner_text('[data-slot="auto"]')
+    assert "全部 Drive に送ってあります" not in t and "1件" in t and P.pg.query_selector('[data-drive="auto"]'), t
+    # アプリを閉じて開き直しても、まだ届いていないことを覚えている
+    P.js("async()=>{ await store.flush(); }"); P.reload(); P.open("#/")
+    assert "全部 Drive に送ってあります" not in P.pg.inner_text("#app") and P.pg.query_selector('[data-drive="auto"]')
+    # アプリに戻ってきたら、押さなくても残りが届く
+    D.fail.clear(); P.js(LIVE)
+    P.js("()=>document.dispatchEvent(new Event('visibilitychange'))"); P.pg.wait_for_timeout(700)
+    assert shared() == 1 and "全部 Drive に送ってあります" in P.pg.inner_text("#app")
+    # 画面を開いたまま一度だけ失敗した：少し待って自分でやり直す
+    P.js("()=>{ drive.retryWait=300; }"); D.fail["K1"] = 500
+    _solve(P); P.pg.wait_for_timeout(250); D.fail.clear(); P.pg.wait_for_timeout(1200)
+    assert shared() == 2
+    # ログインが生きていれば、演習の途中でも 1 問ごとに送る（終わってすぐ別のアプリへ移っても間に合うように）
+    P.js("()=>{ drive.soonWait=50; startSession('list',['t-q1','t-q2']); viewPlay(); const q=store.d.questions['t-q1']; store.d.session.cur.picks=q.blanks.map((b)=>b.answer); grade(q); }")
+    P.pg.wait_for_timeout(700)
+    assert P.js("()=>!!store.d.session && store.d.session.cur.graded") and shared() == 3 and len(D.sync()["history"]) == 3
+    # 送ったあとの △ も共有用ファイルに届く
+    P.js("()=>toggleUnsure(store.d.questions['t-q1'])"); P.pg.wait_for_timeout(700)
+    assert json.loads(D.f["K1"]["body"])["history"][-1].get("unsure") is True
+    # 見直しを待っているあいだに止まっても、共有用ファイルには先に届いている
+    P.js("()=>{ drive.confirmWait=60000; const q=store.d.questions['t-q2']; nextQuestion(); store.d.session.cur.picks=q.blanks.map((b)=>b.answer); grade(q); }")
+    P.pg.wait_for_timeout(700)
+    assert shared() == 4 and P.js("()=>driveUnsent()") == 1
+
+
+@test
 def auto_send_never_shrinks_drive(P):
     # 空の端末・ファイルが読めないとき・検索に出てこないときに、Drive の良い記録を減らさない
     import time
