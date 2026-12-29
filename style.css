@@ -655,3 +655,11 @@ details.section.fold[open] > summary { margin-bottom: 10px; }
 .to-calc > span { font-size: 13px; color: var(--ink-3); }
 .to-calc .btn { min-height: 40px; padding: 0 14px; font-size: 14px; }
 .to-calc .btn small { font-weight: 400; color: var(--ink-3); margin-left: 2px; }
+
+/* かおりのチャットを開く（v1.38.0） */
+.ordertext.kaori-url { min-height: 0; height: 48px; font-size: 15px; }
+#kaori-out:not(:empty) { margin-top: 10px; text-align: left; }
+#kaori-out .kaori-set > summary { min-height: 40px; display: flex; align-items: center; font-size: 13.5px; }
+#kaori-out .row { display: flex; gap: 8px; flex-wrap: wrap; }
+#kaori-out .row .btn { flex: 1 1 140px; }
+#kaori-out p { font-size: 13px; }

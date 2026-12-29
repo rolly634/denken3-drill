@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.37.1';
+const APP_VERSION = '1.38.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -1798,13 +1798,13 @@ function viewDone() {
       <p>正答率 ${pct(l.stats.ok, l.stats.n)}%</p>` : (skipN ? '' : '<p>最後の問題まで確認しました</p>')}
       ${skipN ? `<p>スキップ ${skipN}問（正答率には入れていません）</p>` : ''}
       <div class="btns">
-        ${canSend ? `<button class="btn primary" data-act="kaori">${I.list}かおりに送る（結果をコピー）</button>` : ''}
+        ${canSend ? `<button class="btn primary" data-act="kaori">${I.list}${kaoriUrl() ? 'かおりに送る（コピーして開く）' : 'かおりに送る（結果をコピー）'}</button>` : ''}
         <button class="btn ${canSend ? '' : 'primary'}" data-act="again">${I.resume}同じ問題をもう一度</button>
         ${weakN ? `<a class="btn" href="#/weak">${I.target}苦手克服へ（${weakN}問）</a>` : ''}
         <a class="btn" href="#/">トップへ戻る</a>
       </div>
       ${typeof driveAutoSlot === 'function' ? driveAutoSlot('done') : ''}
-      ${canSend ? '<p class="lead small">番号・選んだ答え・正誤・△・スキップ・かかった時間をまとめてコピーします。かおりのチャットに貼ってください。</p><div id="kaori-out"></div>' : ''}
+      ${canSend ? `<p class="lead small">番号・選んだ答え・正誤・△・スキップ・かかった時間をまとめてコピーします。${kaoriUrl() ? 'そのあと開くかおりのチャットに貼ってください。' : 'かおりのチャットに貼ってください。'}</p><div id="kaori-out"></div>` : ''}
     </div>`;
   $('[data-act="kaori"]')?.addEventListener('click', () => copyKaori(l, $('#kaori-out')));
   $('[data-act="again"]').addEventListener('click', () => {
@@ -1917,23 +1917,102 @@ function kaoriText(sess, { partial = false } = {}) {
     ...(skipped ? ['スキップした問題は解いていないので、解き方から教えてね。'] : []),
   ].join('\n');
 }
+/* コピーしたら、かおりのチャットも開く（v1.38.0）
+   開き先（claude.ai のアドレス）は、この端末の localStorage にだけ置く。バックアップ・書き出し・Drive には入れない（store.d に入れない）。
+   - コピーが終わってから開く。コピーできなかったときは開かない（中身がないまま画面だけ移らないように）
+   - Drive に送っている途中なら、送り終わるまで少し待つ（最長 kaoriWait）。間に合わない分は、アプリに戻ったときに driveAuto が送り直す
+   - 自動で開けなくてもいいように、開くボタンも出す。このアプリの画面は残る（別の画面で開く） */
+const KAORI_URL_KEY = 'denken3-drill:kaori-url';
+let kaoriWait = 3000; // 押してから約 5 秒たつとブラウザが開かせてくれないので、それより短く
+let kaoriBusy = false;
+// 貼られた文から claude.ai のアドレスを取り出す。それ以外のサイトは受けつけない
+function cleanKaoriUrl(text) {
+  const m = String(text || '').normalize('NFKC').match(/https:\/\/[^\s"'<>「」（）]+/i);
+  if (!m) return '';
+  let u; try { u = new URL(m[0]); } catch (e) { return ''; }
+  if (u.protocol !== 'https:' || u.hostname !== 'claude.ai' || u.port || u.username || u.password) return '';
+  if (u.pathname.length < 2 || /^\/(share|public|login|logout)(\/|$)/.test(u.pathname)) return ''; // 共有用の写しのページでは話せない
+  return `https://claude.ai${u.pathname}${u.search}`.slice(0, 500);
+}
+function kaoriUrl() { try { return cleanKaoriUrl(localStorage.getItem(KAORI_URL_KEY)); } catch (e) { return ''; } }
+function setKaoriUrl(url) {
+  try { if (url) localStorage.setItem(KAORI_URL_KEY, url); else localStorage.removeItem(KAORI_URL_KEY); return true; } catch (e) { return false; }
+}
+function openKaori(url) {
+  const a = document.createElement('a');
+  a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+const kaoriLinkHTML = (url, label = 'かおりのチャットを開く') => `<a class="btn block" data-act="kaori-open" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+// Drive に送っている途中なら、終わるまで待つ（最長 ms）
+async function kaoriDriveSettle(ms) {
+  if (typeof driveAuto !== 'function' || !driveAutoOn() || !driveSignedIn() || navigator.onLine === false) return;
+  const left = () => drive.busy || driveUnsent() || driveKaoriLag();
+  if (!left()) return;
+  if (!drive.busy) driveAuto(); // 解いてすぐで、まだ送り始めていない分（ログイン画面は出さない）
+  const end = Date.now() + ms;
+  while (left() && !drive.autoErr && Date.now() < end) await new Promise((r) => { setTimeout(r, 100); });
+}
+// 文をコピーし、開き先を決めてあれば開く。outEl は結果を出す場所
+async function copyAndOpen(text, outEl) {
+  if (kaoriBusy) return;
+  kaoriBusy = true;
+  try {
+    const url = kaoriUrl();
+    try {
+      if (!navigator.clipboard) throw new Error('no clipboard');
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      // コピーできない端末では、文を出して選んでおく（長押しでコピー）。画面は移らない
+      if (outEl) {
+        outEl.innerHTML = `<textarea class="ordertext kaori-text" rows="10" readonly aria-label="かおりに送る文">${esc(text)}</textarea>${url ? kaoriLinkHTML(url) : ''}`;
+        const ta = outEl.querySelector('textarea'); ta.focus(); ta.select();
+        toast('自動でコピーできませんでした。出てきた文を長押ししてコピーしてね', 5000);
+      } else window.prompt('この文をコピーしてかおりに貼ってね', text);
+      return;
+    }
+    if (!url) {
+      toast('コピーしました。かおりのチャットに貼ってね');
+      if (outEl) outEl.innerHTML = `<details class="more kaori-set"><summary>次から、押したらかおりのチャットも開くようにする</summary>${kaoriSetHTML()}</details>`;
+      return;
+    }
+    if (outEl) outEl.innerHTML = '<p class="lead small" role="status">コピーしました。かおりのチャットを開きます…</p>';
+    await kaoriDriveSettle(kaoriWait);
+    if (outEl) outEl.innerHTML = `<p class="lead small" role="status">コピーしてあります。開いたら、入力欄を長押しして貼ってね。開かなかったときは下のボタンで。</p>${kaoriLinkHTML(url)}`;
+    toast('コピーしました。かおりのチャットに貼ってね');
+    if (document.visibilityState !== 'hidden') openKaori(url); // 待つあいだに自分で移っていたら、何もしない
+  } finally { kaoriBusy = false; }
+}
 async function copyKaori(sess, outEl, opts) {
   const text = kaoriText(sess, opts);
   if (!text) { toast('まだ解いた問題がありません'); return; }
-  try {
-    if (!navigator.clipboard) throw new Error('no clipboard');
-    await navigator.clipboard.writeText(text);
-    toast('コピーしました。かおりのチャットに貼ってね');
-    if (outEl) outEl.innerHTML = '';
-  } catch (e) {
-    // コピーできない端末では、文を出して選んでおく（長押しでコピー）
-    if (outEl) {
-      outEl.innerHTML = `<textarea class="ordertext kaori-text" rows="10" readonly aria-label="かおりに送る文">${esc(text)}</textarea>`;
-      const ta = outEl.querySelector('textarea'); ta.focus(); ta.select();
-      toast('自動でコピーできませんでした。出てきた文を長押ししてコピーしてね', 5000);
-    } else window.prompt('この文をコピーしてかおりに貼ってね', text);
-  }
+  await copyAndOpen(text, outEl);
 }
+// 開き先を決める欄（結果の下と、設定に出す）
+function kaoriSetHTML() {
+  const url = kaoriUrl();
+  return `<div data-slot="kaori-set">
+      <p>${url ? '「かおりに送る」と「Claude に聞く文をコピー」を押すと、コピーしたあとにこのチャットが開きます。' : 'かおりのチャットのアドレス（https://claude.ai/ で始まるもの）を貼って保存すると、「かおりに送る」と「Claude に聞く文をコピー」を押したときに、コピーしたあとそのチャットが開きます。'}</p>
+      <input class="ordertext kaori-url" type="url" inputmode="url" data-act="kaori-url" value="${esc(url)}" placeholder="https://claude.ai/…" autocomplete="off" spellcheck="false" aria-label="かおりのチャットのアドレス">
+      <div class="row">
+        <button class="btn" data-act="kaori-save">保存</button>
+        ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">開いて確かめる</a><button class="btn" data-act="kaori-off">開かないようにする</button>` : ''}
+      </div>
+      <p class="fine left">アドレスはこの端末の中だけに置きます。バックアップにも Drive にも入らないので、端末ごとに 1 回入れてください。</p>
+    </div>`;
+}
+document.addEventListener('click', (e) => {
+  const el = e.target.closest && e.target.closest('[data-act="kaori-save"], [data-act="kaori-off"]');
+  if (!el) return;
+  const box = el.closest('[data-slot="kaori-set"]');
+  if (el.dataset.act === 'kaori-save') {
+    const url = cleanKaoriUrl(box.querySelector('[data-act="kaori-url"]').value);
+    if (!url) { toast('https://claude.ai/ で始まる、チャットのアドレスを貼ってください（共有リンクは使えません）', 5000); return; }
+    if (!setKaoriUrl(url)) { toast('この端末に保存できませんでした', 5000); return; }
+    toast('保存しました。次から、コピーしたあとに開きます');
+  } else { setKaoriUrl(''); toast('コピーだけにしました'); }
+  box.outerHTML = kaoriSetHTML();
+});
 
 /* =========================================================
    公式カード
@@ -2243,6 +2322,11 @@ function viewSettings() {
       </details>
     </section>
 
+    <details class="section fold" id="kaori-link">
+      <summary><h2>かおりのチャットを開く（${kaoriUrl() ? '登録済み' : 'まだ'}）</h2></summary>
+      ${kaoriSetHTML()}
+    </details>
+
     <section class="section">
       <h2>収録状況</h2>
       ${qs.length ? `<dl class="kv">${bySub}<dt>合計</dt><dd>${qs.length}問</dd></dl>` : '<p>まだ問題がありません。</p>'}
@@ -2321,6 +2405,7 @@ function viewSettings() {
     if (!confirm('問題・学習記録・ブックマークをすべて消します。元に戻せません。よろしいですか？')) return;
     { const dev = store.d.ui.deviceId; store.d = normalize(null); store.d.ui.historyClearedAt = Date.now(); if (dev) store.d.ui.deviceId = dev; }
     store.readFailed = false; // 読めなくなった保存データも、ここで作り直せる
+    setKaoriUrl('');
     store.touch('all'); store.flush(); toast('すべてのデータを消しました'); viewSettings();
   });
 }

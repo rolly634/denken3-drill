@@ -450,6 +450,77 @@ def kaori_copy(P):
 
 
 @test
+def kaori_opens_after_copy(P):
+    # かおりに送る（v1.38.0）：開き先を登録しておくと、コピーが終わってからかおりのチャットを開く
+    URL = "https://claude.ai/code/project/chan_TEST123"
+    SPY = """()=>{ window.__ev=[]; window.__opened=[]; window.__clip='';
+      const put=(t)=>new Promise((ok,ng)=>setTimeout(()=>{ if (window.__clipFail) { ng(new Error('x')); return; } window.__clip=t; window.__ev.push('copy'); ok(); }, 60));
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:put,readText:async()=>window.__clip}});
+      window.__state=null;
+      document.addEventListener('click',(e)=>{ const a=e.target.closest&&e.target.closest('a[target="_blank"]'); if (!a) return; e.preventDefault();
+        window.__ev.push('open'); window.__opened.push(window.__state ? window.__state() : a.href); }); }"""
+    D = FakeDrive()
+    D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "history": []}, fid="S1")
+    D.put("denken3-回答_最新_共有用.json", "", fid="K1")
+    _use(P, D)
+    P.paste(F.pack_file()); P.js(SPY)
+    # 受けつけるのは claude.ai のチャットだけ。前後に文があってもアドレスを取り出す
+    good = {"https://claude.ai/chat/abc-1": "https://claude.ai/chat/abc-1", f"かおり：\n{URL}\nだよ": URL, f"{URL}#x": URL}
+    for k, v in good.items():
+        assert P.js("(t)=>cleanKaoriUrl(t)", k) == v, k
+    for bad in ["", "claude", "http://claude.ai/chat/a", "https://claude.ai", "https://claude.ai/share/a", "https://claude.ai.evil.com/chat/a",
+                "https://evil.com/https://claude.ai/chat/a", "https://u@claude.ai/chat/a", "https://claude.ai:8443/chat/a", "javascript:alert(1)"]:
+        assert P.js("(t)=>cleanKaoriUrl(t)", bad) == "", bad
+    # 登録する前：今までどおりコピーだけ。その場で登録できる
+    _solve(P); P.pg.wait_for_timeout(200)
+    assert "結果をコピー" in P.pg.inner_text('[data-act="kaori"]')
+    P.pg.click('[data-act="kaori"]'); P.pg.wait_for_timeout(250)
+    text = P.js("()=>kaoriText(store.d.lastSession)")
+    assert P.js("()=>[window.__clip, window.__opened.length]") == [text, 0]
+    P.js("()=>{ document.querySelector('#kaori-out details').open=true; }")
+    P.pg.fill('[data-act="kaori-url"]', "https://example.com/a"); P.pg.click('[data-act="kaori-save"]')
+    assert "claude.ai" in P.toast() and P.js("()=>kaoriUrl()") == ""
+    P.pg.fill('[data-act="kaori-url"]', URL); P.pg.click('[data-act="kaori-save"]')
+    assert P.js("()=>kaoriUrl()") == URL
+    # 登録したあと：コピーが終わってから 1 回だけ開く。続けて押しても 1 回。開けなかったとき用のボタンも残る
+    P.js("()=>{ window.__ev=[]; window.__clip=''; const b=document.querySelector('[data-act=\"kaori\"]'); b.click(); b.click(); }")
+    P.pg.wait_for_timeout(300)
+    assert P.js("()=>window.__ev") == ["copy", "open"] and P.js("()=>window.__opened") == [URL], P.js("()=>window.__ev")
+    assert P.js("()=>window.__clip") == text
+    assert P.pg.get_attribute('[data-act="kaori-open"]', "href") == URL
+    # コピーできなかったとき：開かない。文と、開くボタンを出す
+    P.js("()=>{ window.__clipFail=true; window.__ev=[]; window.__opened=[]; }")
+    P.pg.click('[data-act="kaori"]'); P.pg.wait_for_timeout(250)
+    assert P.js("()=>window.__opened.length") == 0
+    assert P.js("()=>document.querySelector('.kaori-text').value") == text and P.pg.query_selector('[data-act="kaori-open"]')
+    P.js("()=>{ window.__clipFail=false; }")
+    # 解き終わってすぐ押したとき：Drive に送り終わってから開く
+    P.js(LIVE)
+    P.js("()=>{ store.d.ui.lastSync={at:1,imported:0,count:0,devices:1}; store.d.ui.syncBackup='x'; store.d.ui.kaoriFileId='K1'; drive.confirmWait=300; }")
+    P.js("()=>{ window.__opened=[]; window.__state=()=>[driveUnsent(), driveKaoriLag(), drive.busy]; }")
+    _solve(P)
+    P.pg.click('[data-act="kaori"]'); P.pg.wait_for_timeout(1500)
+    assert P.js("()=>window.__opened") == [[0, 0, ""]], P.js("()=>window.__opened")
+    # 送るのに長くかかるときは、待ちきらずに開く（開かせてもらえる時間を過ぎないように）
+    P.js("()=>{ window.__opened=[]; kaoriWait=300; drive.confirmWait=60000; }")
+    _solve(P); P.pg.click('[data-act="kaori"]'); P.pg.wait_for_timeout(1000)
+    assert P.js("()=>window.__opened.length") == 1
+    # アドレスは端末の中だけ：バックアップ・同期・共有用・控えのどれにも入らない
+    assert "chan_TEST123" not in P.js("()=>JSON.stringify(store.d)")
+    assert all("chan_TEST123" not in str(f.get("body")) for f in D.f.values())
+    # 計算練習の「Claude に聞く文をコピー」でも同じように開く
+    P.js("()=>{ window.__state=null; window.__opened=[]; calcStart(Object.keys(calcData().templates)[0]); }"); P.pg.wait_for_timeout(200)
+    P.js("()=>{ const L=calcData().live; L.done=true; calcRender(); }")
+    P.pg.click('[data-c="ask"]'); P.pg.wait_for_timeout(1000)
+    assert P.js("()=>window.__opened") == [URL] and P.js("()=>window.__clip===calcAskText()")
+    # 設定からコピーだけに戻せる
+    P.open("#/settings")
+    assert P.pg.locator('#kaori-link [data-act="kaori-url"]').count() == 1
+    P.click_in('#kaori-link [data-act="kaori-off"]')
+    assert P.js("()=>kaoriUrl()") == ""
+
+
+@test
 def revision_note(P):
     # 改正の注記（v1.35.0）：revision がある問題は、問題画面に「改正あり」の枠、一覧に印、かおりに送るに［改正あり］
     qs = [{"id": "rv-1", "no": "L901", "subject": "法規", "unit": "改正テスト", "source": "L901（H27 問1）", "order": 1,
