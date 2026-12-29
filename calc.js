@@ -611,7 +611,7 @@ function calcDoneHTML(tpl, L, scope) {
       <button class="btn" data-c="next">次の問題 ${I.next}</button>
       <button class="btn" data-c="ask">Claude に聞く文をコピー</button>
       <a class="btn" href="#/calc">一覧へ</a>
-    </div></section>`;
+    </div><div id="kaori-out"></div></section>`;
 }
 
 function calcRender() {
@@ -731,10 +731,7 @@ document.addEventListener('click', (e) => {
   else if (a === 'again') calcStart(L.id, true);
   else if (a === 'next') calcStart(calcNextId(L.id));
   else if (a === 'ask') {
-    const text = calcAskText();
-    (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject())
-      .then(() => toast('コピーしました。Claude アプリに貼り付けて聞いてね'))
-      .catch(() => { prompt('この文をコピーして Claude に貼り付けてね', text); });
+    copyAndOpen(calcAskText(), document.getElementById('kaori-out')); // 開き先を決めてあれば、かおりのチャットも開く（v1.38.0）
   }
 });
 document.addEventListener('keydown', (e) => {
