@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.37.0';
+const APP_VERSION = '1.37.1';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -1452,7 +1452,7 @@ function toggleUnsure(q) {
   const h = Array.isArray(store.d.history) ? [...store.d.history].reverse().find((x) => x.id === q.id && x.at === c.at) : null;
   if (h) {
     if (on) h.unsure = true; else delete h.unsure;
-    if (typeof driveUnsendFrom === 'function') driveUnsendFrom(h.at); // 送ったあとに付けた △ も、もう一度送る（v1.37.0）
+    if (typeof driveUnsendFrom === 'function') { driveUnsendFrom(h.at); driveSoon(); } // 送ったあとに付けた △ も、もう一度送る（v1.37.0）
   }
   store.save();
 }
@@ -1731,6 +1731,7 @@ function grade(q) {
   if (ok) s.stats.ok += 1;
   c.graded = true;
   store.save();
+  if (typeof driveSoon === 'function') driveSoon(); // ログインが生きていれば、1 問ごとに送る（v1.37.1）
   const y = window.scrollY;
   viewPlay();
   window.scrollTo(0, y);
