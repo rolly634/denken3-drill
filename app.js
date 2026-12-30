@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.38.0';
+const APP_VERSION = '1.39.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -2638,13 +2638,15 @@ async function exportBackup(share) {
 // history-v1 の中身を作る（履歴が空なら null）。書き出しと Drive 保存で共通。
 function historyPayload() {
   const history = Array.isArray(store.d.history) ? store.d.history : [];
-  if (!history.length) return null;
+  const calc = calcData().log;
+  if (!history.length && !calc.length) return null;
   return {
     format: 'denken3-drill/history-v1',
     app: APP_VERSION,
     exportedAt: new Date().toISOString(),
     count: history.length,
     history,
+    ...calcLogPart(calc),
   };
 }
 
@@ -2712,7 +2714,9 @@ function mergeAnswers(remote, local, keep) {
 }
 // 同期：別の端末の解答のうち、この端末にまだ無いものを回答履歴に足し、その問題の正誤・苦手克服を数え直す。
 // この端末の解答は消さない・書き換えない。「学習記録を消す」より前の解答は取り込まない。足した件数を返す。
-function applyImported(remote) {
+// calcRemote は途中式の記録（v1.39.0）。正誤や苦手克服には数えない。
+function applyImported(remote, calcRemote) {
+  const calcN = calcImportLog(calcRemote);
   if (!Array.isArray(store.d.history)) store.d.history = [];
   const key = (h) => `${h.id}|${h.at}`;
   const have = new Set(store.d.history.map(key));
@@ -2735,18 +2739,19 @@ function applyImported(remote) {
       mode: h.mode, subject: h.subject, device: h.device || '', got,
     });
   });
-  if (!add.length) return 0;
+  if (!add.length) return calcN;
   store.d.history.push(...add);
   store.d.history.sort((a, b) => a.at - b.at);
   const byQ = new Map();
   add.forEach((h) => { if (!byQ.has(h.id)) byQ.set(h.id, []); byQ.get(h.id).push(h); });
   byQ.forEach((news, id) => addProg(id, news));
   store.save();
-  return add.length;
+  return add.length + calcN;
 }
 function todayPayload(now = Date.now()) {
   const list = todayHistory(now);
-  if (!list.length) return null;
+  const calc = calcData().log.filter((r) => localDay(r.at) === localDay(now));
+  if (!list.length && !calc.length) return null;
   const history = answersOnly(list);
   return {
     format: 'denken3-drill/history-v1',
@@ -2756,6 +2761,7 @@ function todayPayload(now = Date.now()) {
     exportedAt: new Date(now).toISOString(),
     count: history.length,
     history,
+    ...calcLogPart(calc),
   };
 }
 function weekStart(now = Date.now()) { const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 6); return d.getTime(); }
@@ -2764,7 +2770,8 @@ function weekStart(now = Date.now()) { const d = new Date(now); d.setHours(0, 0,
 function weekPayload(now = Date.now()) {
   const from = weekStart(now);
   const list = (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at && h.at >= from && h.at <= now);
-  if (!list.length) return null;
+  const calc = calcData().log.slice(-CALC_SHARE_MAX); // 途中式はたまにしか使わないので、7 日で切らずに新しい順の件数で切る（v1.39.0）
+  if (!list.length && !calc.length) return null;
   const history = answersOnly(list);
   return {
     format: 'denken3-drill/history-v1',
@@ -2775,6 +2782,7 @@ function weekPayload(now = Date.now()) {
     exportedAt: new Date(now).toISOString(),
     count: history.length,
     history,
+    ...calcLogPart(calc),
   };
 }
 function todayFileName(now = Date.now()) { return `denken3-today-${localDay(now).replace(/-/g, '')}.json`; }
@@ -2784,8 +2792,8 @@ async function exportToday(share) {
   const payload = todayPayload();
   if (!payload) { toast('今日はまだ解いた問題がありません'); return; }
   const r = await saveJSONFile(todayFileName(), payload, share, `電験三種ドリル ${payload.date} の解答`);
-  if (r === 'shared') toast(`今日の解答（${payload.count}件）を共有しました`);
-  else if (r === 'downloaded') toast(`今日の解答（${payload.count}件）を書き出しました`);
+  if (r === 'shared') toast(`今日の解答（${payloadCount(payload)}）を共有しました`);
+  else if (r === 'downloaded') toast(`今日の解答（${payloadCount(payload)}）を書き出しました`);
   else if (r === 'failed') toast('共有できませんでした。「書き出す」を使ってください');
 }
 
@@ -2814,6 +2822,10 @@ function sinceFrom() { return Number.isFinite(sinceEdit) ? sinceEdit : sinceDefa
 function sinceHistory(from, to = Date.now()) {
   return (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at && seenAt(h) >= from && seenAt(h) < to);
 }
+function sinceCalc(from, to = Date.now()) { return calcData().log.filter((r) => calcSeenAt(r) >= from && calcSeenAt(r) < to); }
+// 件数の書き方：ふだんの解答の数に、途中式があれば足す（v1.39.0）
+function countText(n, calcN) { return calcN ? `${n}件・途中式 ${calcN}件` : `${n}件`; }
+const payloadCount = (p) => countText(p.count, (p.calcLog || []).length);
 function hm(t) { const d = new Date(t); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
 function localStamp(t) { return `${localDay(t)} ${hm(t)}`; }
 function shortStamp(t) { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${hm(t)}`; }
@@ -2822,7 +2834,8 @@ function inputStamp(t) { return `${localDay(t)}T${hm(t)}`; } // datetime-local �
 // 前回の書き出し以降の history-v1（scope: 'since'）。中身は今日の分と同じく、番号・符号・正誤・時刻だけ。
 function sincePayload(from, to = Date.now()) {
   const list = sinceHistory(from, to);
-  if (!list.length) return null;
+  const calc = sinceCalc(from, to);
+  if (!list.length && !calc.length) return null;
   const history = answersOnly(list);
   return {
     format: 'denken3-drill/history-v1',
@@ -2835,6 +2848,7 @@ function sincePayload(from, to = Date.now()) {
     exportedAt: new Date(to).toISOString(),
     count: history.length,
     history,
+    ...calcLogPart(calc),
   };
 }
 // 例：denken3-new-20261216-2130_20261217-0110.json（どこからどこまでか名前で分かる）
@@ -2845,7 +2859,7 @@ function markCut(from, to) {
 function sinceSectionHTML() {
   const ui = store.d.ui;
   const from = sinceFrom();
-  const n = sinceHistory(from).length;
+  const n = countText(sinceHistory(from).length, sinceCalc(from).length);
   const prev = Number(ui.cutPrev) || 0;
   const cut = Number(ui.cutAt) || 0;
   const note = cut
@@ -2865,7 +2879,7 @@ function sinceSectionHTML() {
   ].filter(Boolean).join('');
   return `<section class="section" id="since">
       <h2>解き終わったら</h2>
-      <p data-slot="since-n"><b>${n}件</b>（${shortStamp(from)} から今まで）</p>
+      <p data-slot="since-n"><b>${n}</b>（${shortStamp(from)} から今まで）</p>
       ${main}
       ${drv ? driveStatusHTML('since') : ''}
       ${typeof driveAutoSetHTML === 'function' ? driveAutoSetHTML() : ''}
@@ -2874,7 +2888,7 @@ function sinceSectionHTML() {
         ${others ? `<div class="row">${others}</div>` : ''}
         <label class="since-from">ここから <input type="datetime-local" data-act="since-from" value="${inputStamp(from)}"></label>
         <p class="fine left">${note}送ると、次はその時刻からになります。前の分も入れたいときは「ここから」の時刻を戻してください。${prev ? ` <button class="linkbtn" data-act="since-prev">前回の始まり（${shortStamp(prev)}）に戻す</button>` : ''}</p>
-        <p class="fine left">前回書き出したあとに解いた分だけを、日付ではなく時刻で切って出します（夜中に日付をまたいでも欠けません）。中身は問題番号・選んだ符号・正誤・時刻だけ。ファイル名は「denken3-new-始まり_終わり.json」です。</p>
+        <p class="fine left">前回書き出したあとに解いた分だけを、日付ではなく時刻で切って出します（夜中に日付をまたいでも欠けません）。中身は問題番号・選んだ符号・正誤・時刻だけ（途中式で解いた分は、段ごとの ◯△✕ と時刻）。ファイル名は「denken3-new-始まり_終わり.json」です。</p>
         <details id="today">
           <summary>日付で出す（今日 ${localDay(Date.now())} の0時から、${todayHistory().length} 件）</summary>
           <p>今日の0時からの分を「denken3-today-日付.json」で出します（前回の時刻は変わりません）。</p>
@@ -2895,7 +2909,7 @@ function bindSince() {
   const slot = $('[data-slot="since-n"]');
   const refresh = () => {
     const from = sinceFrom();
-    if (slot) slot.innerHTML = `<b>${sinceHistory(from).length}件</b>（${esc(shortStamp(from))} から今まで）`;
+    if (slot) slot.innerHTML = `<b>${countText(sinceHistory(from).length, sinceCalc(from).length)}</b>（${esc(shortStamp(from))} から今まで）`;
   };
   inp?.addEventListener('change', () => {
     const t = new Date(inp.value).getTime(); // "YYYY-MM-DDTHH:MM" は端末の時刻として読む
@@ -2926,7 +2940,7 @@ async function exportSince(share) {
   const range = `${shortStamp(from)}〜${shortStamp(to)}`;
   if (r === 'shared' || r === 'downloaded') {
     markCut(from, to);
-    toast(`${range} の解答（${payload.count}件）を${r === 'shared' ? '共有' : '書き出'}しました。次は ${shortStamp(to)} からです`, 6000);
+    toast(`${range} の解答（${payloadCount(payload)}）を${r === 'shared' ? '共有' : '書き出'}しました。次は ${shortStamp(to)} からです`, 6000);
     viewSettings();
   } else if (r === 'failed') toast('共有できませんでした。「書き出す」を使ってください');
 }
@@ -2935,10 +2949,9 @@ async function exportHistory(share) {
   await store.flush();
   const payload = historyPayload();
   if (!payload) { toast('まだ回答履歴がありません'); return; }
-  const { history } = payload;
   const r = await saveJSONFile(`denken3-history-${dateStamp()}.json`, payload, share, '電験三種ドリルの回答履歴');
-  if (r === 'shared') toast(`回答履歴（${history.length}件）を共有しました`);
-  else if (r === 'downloaded') toast(`回答履歴（${history.length}件）を書き出しました`);
+  if (r === 'shared') toast(`回答履歴（${payloadCount(payload)}）を共有しました`);
+  else if (r === 'downloaded') toast(`回答履歴（${payloadCount(payload)}）を書き出しました`);
   else if (r === 'failed') toast('共有できませんでした。「回答履歴だけ書き出す」を使ってください');
 }
 
@@ -2992,7 +3005,7 @@ function render() {
   app().style.paddingBottom = '';
   const r = location.hash.replace(/^#\/?/, '').split('?')[0];
   // 途中で問題の画面を離れたときも、ログインが生きていれば送る（ログイン画面は出さない。v1.37.0）
-  if (shownRoute === 'play' && r !== 'play' && r !== 'done' && typeof driveAuto === 'function') driveAuto();
+  if ((shownRoute === 'play' || shownRoute === 'calcplay') && r !== shownRoute && r !== 'done' && typeof driveAuto === 'function') driveAuto();
   if (r && typeof drive !== 'undefined') drive.restore = null; // 復旧の結果は、トップを離れたら消す
   shownRoute = r;
   if (r !== 'play' && store.d) curPause(store.d.session && store.d.session.cur); // 問題の画面を離れたら時間を止める
