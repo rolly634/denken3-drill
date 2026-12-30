@@ -23,8 +23,117 @@ function calcData() {
   if (!c.stats || typeof c.stats !== 'object') c.stats = {};
   if (!Array.isArray(c.tape)) c.tape = [];
   if (c.live === undefined) c.live = null;
+  if (!Array.isArray(c.log)) { c.log = calcOldLog(c); if (c.log.length) store.save(); }
   return c;
 }
+
+/* ---------------- 途中式の記録（v1.39.0） ----------------
+   解いた 1 回ごとに 1 件。1 段でも答えたら残し、同じ回のあいだは書きかえる（途中でやめたら、そこまでが残る）。
+   ふだんの解答（store.d.history）・正答率・苦手克服・計算練習の一覧の数（stats）には入れない。
+   { id: 途中式の id, q・no・part: つながっている問題, start: 始めた時刻, at: 最後に答えた時刻, done, total: 段の数,
+     steps: 答え終わった段ごとの '◯'（一発）'△'（ヒントのあと正解）'✕'（答えを見た）, misses: 段ごとの間違えた回数, device }
+   端末の中だけの印：got（もう 1 台から取り込んだ時刻）、add（前の版の記録から起こした時刻）。
+   old: true は v1.38.0 までの記録から起こしたもの。段ごとの中身は残っていないので、mark だけを持つ。 */
+const CALC_STEP_MARKS = ['◯', '△', '✕'];
+const CALC_SHARE_MAX = 200; // 共有用ファイルに入れる件数（新しい順）
+function calcLinkOf(tpl, from) {
+  if (!tpl) return {};
+  const Q = store.d.questions;
+  const base = String(tpl.id).replace(/-calc$/, '');
+  const own = [base, base.replace(/[ab]$/, ''), ...[].concat(tpl.figuresFrom || [])].find((id) => Q[id]);
+  const qid = from && Q[from] ? from : own ? canonId(own) : '';
+  if (!qid) return {};
+  const part = own ? calcPartOf(tpl, own).replace(/[()]/g, '') : '';
+  return { q: qid, ...(Q[qid].no ? { no: Q[qid].no } : {}), ...(part ? { part } : {}) };
+}
+function calcRecOf(L, tpl, at) {
+  const steps = L.steps.map((s) => (s.ok ? (s.hints ? '△' : '◯') : '✕'));
+  const misses = L.steps.map((s) => Number(s.hints) || 0);
+  if (!L.done && L.tries) misses.push(L.tries); // いま止まっている段
+  return { id: L.id, ...calcLinkOf(tpl, L.from), start: L.startedAt, at, done: !!L.done, total: tpl.steps.length, steps, misses, device: deviceId() };
+}
+function calcRecord(L, tpl, at) {
+  const log = calcData().log;
+  const rec = calcRecOf(L, tpl, at);
+  const i = log.findIndex((r) => r.id === rec.id && r.start === rec.start);
+  if (i >= 0) log.splice(i, 1);
+  log.push(rec);
+}
+// v1.38.0 までの端末に残っている分：最後に開いた途中式（段まで分かる）と、途中式ごとの最後の結果（いつ・一発で全部できたか だけ）
+function calcOldLog(c) {
+  const out = [];
+  const add = Date.now();
+  const L = c.live;
+  const lt = L && c.templates[L.id];
+  const ls = L && c.stats[L.id];
+  if (lt && Array.isArray(L.steps) && Number.isFinite(L.startedAt) && (L.steps.length || L.tries)) {
+    out.push({ ...calcRecOf(L, lt, L.done && ls && ls.at >= L.startedAt ? ls.at : L.startedAt), add });
+  }
+  Object.entries(c.stats).forEach(([id, s]) => {
+    if (!s || !Number.isFinite(s.at) || out.some((r) => r.id === id && r.at === s.at)) return;
+    const t = c.templates[id];
+    out.push({ id, ...calcLinkOf(t), at: s.at, done: true, ...(t ? { total: t.steps.length } : {}), steps: [], misses: [], old: true, mark: s.last === 'clean' ? '◯' : '△か✕', device: deviceId(), add });
+  });
+  return out.sort((a, b) => a.at - b.at);
+}
+const calcSeenAt = (r) => Math.max(r.at, Number(r.got) || 0, Number(r.add) || 0);
+function calcMark(r) {
+  if (r.old) return r.mark;
+  if (!r.done) return '途中';
+  return ['✕', '△'].find((m) => r.steps.includes(m)) || '◯';
+}
+// ファイルに出す形。読む側がすぐ使えるように、◯△✕と、間違えた段・止まった段（1 から数える）を足す。問題文・段の名前・自分の答えは入れない
+function calcOut(list) {
+  const device = deviceId();
+  return list.map((r) => {
+    const q = r.q ? canonId(r.q) : '';
+    const no = (q && store.d.questions[q] && store.d.questions[q].no) || r.no;
+    return {
+      id: r.id, ...(q ? { q } : {}), ...(no ? { no } : {}), ...(r.part ? { part: r.part } : {}),
+      ...(r.start ? { start: r.start } : {}), at: r.at, mark: calcMark(r), done: r.done, ...(r.total ? { total: r.total } : {}),
+      steps: r.steps.slice(), misses: r.misses.slice(),
+      ...(r.old ? { old: true } : { missedAt: r.misses.map((n, i) => (n ? i + 1 : 0)).filter(Boolean) }),
+      ...(r.done ? {} : { stoppedAt: r.steps.length + 1 }),
+      device: r.device || device,
+    };
+  });
+}
+// ファイルから読んだ記録を確かめて、端末に残す形に直す。形の合わないものは捨てる
+function calcClean(list) {
+  const str = (x) => typeof x === 'string' && x.length > 0 && x.length <= 80;
+  return (Array.isArray(list) ? list : []).map((r) => {
+    if (!r || !str(r.id) || !Number.isFinite(r.at)) return null;
+    if (r.old ? !['◯', '△か✕'].includes(r.mark) : !Number.isFinite(r.start)) return null;
+    const steps = (Array.isArray(r.steps) ? r.steps : []).slice(0, 50);
+    if (!steps.every((m) => CALC_STEP_MARKS.includes(m))) return null;
+    return {
+      id: r.id, ...(str(r.q) ? { q: r.q } : {}), ...(str(r.no) ? { no: r.no } : {}), ...(['a', 'b'].includes(r.part) ? { part: r.part } : {}),
+      ...(r.old ? {} : { start: r.start }), at: r.at, done: r.done === true, ...(Number.isInteger(r.total) && r.total > 0 ? { total: r.total } : {}),
+      steps, misses: (Array.isArray(r.misses) ? r.misses : []).slice(0, 50).map((n) => (Number.isInteger(n) && n > 0 ? n : 0)),
+      ...(r.old ? { old: true, mark: r.mark } : {}), ...(str(r.device) ? { device: r.device } : {}),
+    };
+  }).filter(Boolean);
+}
+// 同じ回（id と始めた時刻）は、あとまで進んだほうを残す。同じなら local を優先
+function calcMerge(remote, local) {
+  const m = new Map();
+  [...remote, ...local].forEach((r) => { const k = `${r.id}|${r.start || r.at}`; const o = m.get(k); if (!o || r.at >= o.at) m.set(k, r); });
+  const full = new Set([...m.values()].filter((r) => !r.old).map((r) => `${r.id}|${r.at}`)); // 段まで分かる記録があれば、起こした分は要らない
+  return [...m.values()].filter((r) => !r.old || !full.has(`${r.id}|${r.at}`)).sort((a, b) => a.at - b.at);
+}
+// もう 1 台の記録を足す。増えた・新しくなった件数を返す
+function calcImportLog(remote) {
+  const C = calcData();
+  const cleared = Number(store.d.ui.historyClearedAt) || 0;
+  const got = Date.now();
+  const before = new Set(C.log);
+  C.log = calcMerge(calcClean(remote).filter((r) => r.at > cleared).map((r) => ({ ...r, got })), C.log);
+  const n = C.log.filter((r) => !before.has(r)).length;
+  if (n) store.save();
+  return n;
+}
+// 書き出すファイルに足す分。1 件も無ければ何も足さない（前の版と同じ中身になる）
+function calcLogPart(list) { return list.length ? { calcLog: calcOut(list) } : {}; }
 const calcList = () => Object.values(calcData().templates).sort((a, b) => (a.order ?? 1e9) - (b.order ?? 1e9) || String(a.id).localeCompare(String(b.id)));
 // 過去問の id → その途中式（v1.27.0）。テンプレートの id は「問題の id」-calc（B問題は a・b つき）、または figuresFrom で問題を指す。
 function calcForQuestion(qid) {
@@ -481,7 +590,10 @@ function calcSubmit(raw) {
       L.msg = { kind: 'ng', text: `${CALC_OOPS[Math.min(L.tries - 1, CALC_OOPS.length - 1)]}${st.choices ? '' : `（キミの答え：${calcFmt(got)}）`}` };
     }
   }
+  calcRecord(L, tpl, L.done ? C.stats[L.id].at : Date.now());
   store.save(); calcRender();
+  // ふだんの解答と同じ（v1.39.0）：最後の段まで終わったら送り、途中の段はログインが生きていれば送る
+  if (L.done) { if (typeof driveAuto === 'function') driveAuto({ ask: true }); } else if (typeof driveSoon === 'function') driveSoon();
 }
 function calcHints(st) {
   const h = Array.isArray(st.hints) ? st.hints.slice(0, CALC_HINT_MAX) : [];
@@ -611,7 +723,7 @@ function calcDoneHTML(tpl, L, scope) {
       <button class="btn" data-c="next">次の問題 ${I.next}</button>
       <button class="btn" data-c="ask">Claude に聞く文をコピー</button>
       <a class="btn" href="#/calc">一覧へ</a>
-    </div><div id="kaori-out"></div></section>`;
+    </div>${typeof driveAutoSlot === 'function' ? driveAutoSlot('done') : ''}<div id="kaori-out"></div></section>`;
 }
 
 function calcRender() {
@@ -657,6 +769,7 @@ function viewCalcPlay() {
   const L = calcData().live;
   if (!L) { go('#/calc'); return; }
   L.scroll = true;
+  if (typeof driveAutoOn === 'function' && driveAutoOn()) driveWarm();
   calcRender();
 }
 

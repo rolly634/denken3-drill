@@ -2147,6 +2147,129 @@ def persist_result_shown(P):
     assert "端末の保護：あり" in P.pg.inner_text("#backup")
 
 
+CALC3 = """()=>{ calcApply([{id:'t-q1-calc', subject:'理論', unit:'テスト', title:'問1 の途中式', vars:{}, text:'問1', explanation:'x',
+  steps:[{name:'I',label:'電流',expr:'2',hints:['h1','h2']},{name:'P',label:'電力',expr:'4',hints:['h1','h2']},{label:'向き',choices:['増える','減る'],answer:0,hints:['h1','h2']}]},
+  {id:'t-q2b-calc', subject:'理論', unit:'テスト', title:'問2(b)', vars:{}, text:'問2b', steps:[{name:'B',label:'b',expr:'1'}], explanation:'', figuresFrom:'t-q2'}]); store.touch('calcTemplates'); store.save(); }"""
+CLOG = "()=>calcOut(calcData().log)"
+
+
+@test
+def calc_log_keeps_steps(P):
+    """途中式で解いた分が、段ごとの ◯△✕ で残る。やめた段も残る。ふだんの解答・正答率・計算練習の数は変わらない（v1.39.0）。"""
+    P.paste(F.pack_file()); P.js(CALC3)
+    P.open("#/list"); P.pg.click('.qrow[data-id="t-q1"]'); P.pg.wait_for_timeout(300)
+    before = P.js("()=>JSON.stringify([store.d.history, store.d.progress, store.d.session.stats])")
+    P.pg.click('[data-act="to-calc"]'); P.pg.wait_for_timeout(200)
+    assert P.js(CLOG) == []  # 開いただけでは残さない
+    P.js("()=>calcSubmit('1+')")  # 式の書きまちがいは、間違いに数えない
+    assert P.js(CLOG) == []
+    # 1 段目：一発。2 段目：1 回まちがえて止まる
+    P.js("()=>{ calcSubmit('2'); calcSubmit('9'); }")
+    r = P.js(CLOG)
+    assert len(r) == 1 and (r[0]["id"], r[0]["q"], r[0]["mark"], r[0]["done"], r[0]["total"]) == ("t-q1-calc", "t-q1", "途中", False, 3), r
+    assert (r[0]["steps"], r[0]["misses"], r[0]["missedAt"], r[0]["stoppedAt"]) == (["◯"], [0, 1], [2], 2), r
+    # 閉じて開き直しても残り、続きを解くと同じ 1 件が進む：2 段目はヒントで正解、3 段目は答えを見た
+    P.reload()
+    P.js("()=>{ calcSubmit('4'); calcSubmit(1); calcSubmit(1); calcSubmit(1); }")
+    r = P.js(CLOG)
+    assert len(r) == 1 and r[0]["done"] is True and r[0]["mark"] == "✕" and "stoppedAt" not in r[0], r
+    assert (r[0]["steps"], r[0]["misses"], r[0]["missedAt"]) == (["◯", "△", "✕"], [0, 1, 3], [2, 3]), r
+    assert r[0]["start"] <= r[0]["at"] == P.js("()=>calcData().stats['t-q1-calc'].at")
+    # もう一回は別の 1 件。ヒントだけなら △、全部一発なら ◯
+    P.js("()=>{ calcStart('t-q1-calc', true); }"); P.pg.wait_for_timeout(20)
+    P.js("()=>{ calcSubmit('1'); calcSubmit('2'); calcSubmit('4'); calcSubmit(0); }"); P.pg.wait_for_timeout(20)
+    P.js("()=>{ calcStart('t-q2b-calc'); }"); P.pg.wait_for_timeout(20); P.js("()=>calcSubmit('1')")
+    r = P.js(CLOG)
+    assert [(x["q"], x.get("part"), x["mark"]) for x in r] == [("t-q1", None, "✕"), ("t-q1", None, "△"), ("t-q2", "b", "◯")], r
+    # 問題文・段の名前・自分の答えは出さない
+    assert not any(w in json.dumps(P.js("()=>historyPayload()"), ensure_ascii=False) for w in ("問1", "電流", "増える"))
+    # いままでの数え方はそのまま
+    assert P.js("()=>JSON.stringify([store.d.history, store.d.progress, store.d.session.stats])") == before
+    st = P.js("()=>calcData().stats['t-q1-calc']")
+    assert (st["n"], st["clean"], st["last"]) == (2, 0, "miss"), st
+    # 学習記録を消すと一緒に消えて、Drive に残っている分も取り込み直さない
+    old = P.js(CLOG)
+    P.open("#/settings"); P.pg.click('[data-act="reset-progress"]'); P.pg.wait_for_timeout(200)
+    assert P.js(CLOG) == [] and P.js("(l)=>applyImported([], l)", old) == 0 and P.js(CLOG) == []
+
+
+@test
+def calc_log_from_old_version(P):
+    """v1.38.0 までに解いた分：最後に開いた途中式は段まで、ほかは最後の結果と時刻だけを起こす。1 回だけ。"""
+    P.paste(F.pack_file()); P.js(CALC3)
+    P.js("""()=>{ const c=store.d.calc; delete c.log;
+      c.stats={'t-q2b-calc':{n:2,clean:0,last:'miss',at:1700000000000}, 't-q1-calc':{n:1,clean:0,last:'miss',at:1700000900000}, 'gone-calc':{n:1,clean:1,last:'clean',at:1690000000000}};
+      c.live={id:'t-q1-calc', vars:{}, si:3, tries:0, hints:1, steps:[{got:2,ok:true,hints:0},{got:4,ok:true,hints:1},{got:0,ok:true,hints:0}], input:'', done:true, startedAt:1700000800000, from:'t-q1'};
+      store.d.ui.lastSync={at:Date.now()-1000,imported:0,count:0,devices:1}; store.save(); return store.flush(); }""")
+    P.reload()
+    r = P.js(CLOG)
+    assert [(x["id"], x["mark"], x.get("old", False), x["at"]) for x in r] == [
+        ("gone-calc", "◯", True, 1690000000000), ("t-q2b-calc", "△か✕", True, 1700000000000), ("t-q1-calc", "△", False, 1700000900000)], r
+    assert r[2]["steps"] == ["◯", "△", "◯"] and r[2]["missedAt"] == [2] and "missedAt" not in r[1] and r[1]["q"] == "t-q2", r
+    assert P.js("()=>driveUnsent()") == 3  # 前の分も、まだ送っていない分に数えて届ける
+    P.js("()=>store.flush()"); P.reload()
+    assert P.js(CLOG) == r
+    # 途中で止まったままの途中式
+    P.js("()=>{ const c=store.d.calc; delete c.log; c.stats={}; Object.assign(c.live,{si:1,tries:2,done:false,steps:[{got:2,ok:true,hints:0}]}); }")
+    r = P.js(CLOG)
+    assert len(r) == 1 and r[0]["mark"] == "途中" and r[0]["stoppedAt"] == 2 and r[0]["missedAt"] == [2], r
+    # こわれた記録・知らない形は取り込まない
+    bad = [None, {"id": "x"}, {"id": "x", "at": 5, "start": 1, "steps": ["?"]}, {"id": "x", "at": 5, "old": True, "mark": "<b>"}]
+    assert P.js("(l)=>applyImported([], l)", bad) == 0 and P.js(CLOG) == r
+    assert P.js("()=>applyImported([], undefined)") == 0
+
+
+@test
+def calc_log_reaches_drive(P):
+    """途中式だけ解いたときも、同期ファイルと共有用ファイルに自動で届く。2 台でも減らない・二重にならない。"""
+    import time
+    now = int(time.time() * 1000)
+    D = FakeDrive()
+    hist = [_ans("t-q2", now - 90000)]
+    D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "history": hist}, fid="S1")
+    D.put("denken3-回答_最新_共有用.json", {"format": "denken3-drill/history-v1", "history": hist}, fid="K1")
+    share = lambda: json.loads(D.f["K1"]["body"])
+    _use(P, D); P.paste(F.pack_file()); P.js(CALC3); P.js(LIVE)
+    P.js("()=>{ drive.soonWait=30; store.d.ui.lastSync={at:1,imported:0,count:0,devices:1}; store.d.ui.syncBackup='x'; store.d.ui.kaoriFileId='K1'; }")
+    # 途中の段でも、ログインが生きていれば送る
+    P.js("()=>{ calcStart('t-q1-calc', false, 't-q1'); calcSubmit('2'); calcSubmit('9'); }"); P.pg.wait_for_timeout(600)
+    assert [x["mark"] for x in share()["calcLog"]] == ["途中"] and [x["mark"] for x in D.sync()["calcLog"]] == ["途中"]
+    assert share()["count"] == 1 and [h["id"] for h in share()["history"]] == ["t-q2"]  # ふだんの解答の数には入れない
+    assert P.js("()=>[driveUnsent(), driveKaoriLag()]") == [0, 0]
+    # 最後まで解くと、同じ 1 件が進んだ形に置きかわり、終わった画面に送ったことが出る
+    P.js("()=>{ calcSubmit('4'); calcSubmit(0); }"); P.pg.wait_for_timeout(700)
+    assert [(x["mark"], x["missedAt"]) for x in share()["calcLog"]] == [("△", [2])] and len(D.sync()["calcLog"]) == 1, share()
+    assert "全部 Drive に送ってあります" in P.pg.inner_text(".c-done"), P.pg.inner_text(".c-done")
+    # もう 1 台：取り込んで、自分の分を足す。同じ回は、あとまで進んだほうが残る
+    Q = Page(P.browser)
+    try:
+        _use(Q, D); Q.paste(F.pack_file()); Q.js(CALC3); Q.js(LIVE)
+        Q.js("()=>{ store.d.ui.lastSync={at:1,imported:0,count:0,devices:1}; store.d.ui.syncBackup='x'; store.d.ui.kaoriFileId='K1'; }")
+        Q.js("()=>{ calcStart('t-q2b-calc'); calcSubmit('1'); }"); Q.pg.wait_for_timeout(700)
+        assert sorted(x["mark"] for x in D.sync()["calcLog"]) == ["△", "◯"] == sorted(x["mark"] for x in share()["calcLog"])
+        assert len(Q.js(CLOG)) == 2 and Q.js("()=>calcData().stats['t-q1-calc']") is None  # 数え方には入れない
+        assert Q.js("()=>driveUnsent()") == 0
+    finally:
+        Q.close()
+    P.js("async()=>{ await driveSync(); await driveSync(); }")
+    assert len(P.js(CLOG)) == 2 == len(D.sync()["calcLog"]) and len(D.sync()["history"]) == 1
+    assert len({x["device"] for x in P.js(CLOG)}) == 2
+    # 前の版のアプリ（calcLog を知らない）が書き直して抜けても、次に送るときに戻る
+    for f in ("S1", "K1"):
+        b = json.loads(D.f[f]["body"]); b.pop("calcLog"); D.f[f]["body"] = json.dumps(b)
+    _solve(P); P.pg.wait_for_timeout(700)
+    assert len(D.sync()["calcLog"]) == 2 == len(share()["calcLog"]) and len(share()["history"]) == 2
+    # 送れなかったら、途中式の分も「まだ」に数える。つながれば届く
+    P.js("()=>{ drive.token=''; drive.autoHold=true; calcStart('t-q2b-calc'); calcSubmit('1'); }"); P.pg.wait_for_timeout(200)
+    P.js("()=>calcRender()")
+    assert P.js("()=>driveUnsent()") == 1
+    P.js(LIVE); P.js("()=>driveAuto()"); P.pg.wait_for_timeout(600)
+    assert len(share()["calcLog"]) == 3 and P.js("()=>[driveUnsent(), driveKaoriLag()]") == [0, 0]
+    # 空の端末を Drive から戻すと、途中式の記録も戻る
+    P.js("()=>{ store.d=normalize(null); }"); P.js("async()=>{ await driveRestoreAll(); }")
+    assert len(P.js(CLOG)) == 3 and P.js("()=>driveUnsent()") == 0
+
+
 @test
 def dup_split_returns_records(P):
     # 前の重複表で「同じ問題」にしていた 2 問を分けたとき、解いた記録は消さず、見た問題のほうに残す

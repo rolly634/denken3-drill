@@ -380,14 +380,22 @@ async function driveReadAnswers(id) {
   try {
     text = await (await driveFetch(`drive/v3/files/${encodeURIComponent(id)}?alt=media`)).text();
   } catch (e) {
-    if (e && e.status === 404) return [];
+    if (e && e.status === 404) return driveRecs();
     throw e;
   }
-  try { const j = JSON.parse(text); return Array.isArray(j && j.history) ? j.history : []; } catch (e) { return []; }
+  try { return driveRecs(JSON.parse(text)); } catch (e) { return driveRecs(); }
 }
+// ファイルの中の記録：ふだんの解答（history）と途中式（calcLog、v1.39.0）。前の版のファイルには calcLog が無い
+function driveRecs(j) {
+  return { history: Array.isArray(j && j.history) ? j.history : [], calcLog: Array.isArray(j && j.calcLog) ? j.calcLog : [] };
+}
+function driveJoin(a, b) { return { history: a.history.concat(b.history), calcLog: a.calcLog.concat(b.calcLog) }; }
 // 先に Drive の中身を読んで、別の端末の解答と合わせてから書く。ほぼ同時に 2 台で保存すると片方が消えることはある。
-function driveMergeInto(payload, remote, keep) {
-  payload.history = mergeAnswers(remote, payload.history, keep);
+// keepCalc は途中式の範囲（v1.39.0）。
+function driveMergeInto(payload, remote, keep, keepCalc = keep) {
+  payload.history = mergeAnswers(remote.history, payload.history, keep);
+  const calc = calcMerge(calcClean(remote.calcLog).filter(keepCalc), calcClean(payload.calcLog));
+  Object.assign(payload, calcLogPart(payload.scope === 'week' ? calc.slice(-CALC_SHARE_MAX) : calc));
   payload.count = payload.history.length;
   payload.devices = [...new Set(payload.history.map((h) => h.device).filter(Boolean))];
   return payload;
@@ -471,7 +479,7 @@ async function driveSyncRead(id) {
     store.d.ui.kaoriFileName = typeof j.kaoriFileName === 'string' ? j.kaoriFileName.slice(0, 80) : DRIVE_KAORI_NAME;
   }
   if (typeof j.pickerKey === 'string' && PICKER_KEY_RE.test(j.pickerKey) && !store.d.ui.pickerKey) store.d.ui.pickerKey = j.pickerKey;
-  return j.history;
+  return driveRecs(j);
 }
 async function driveSyncVersion(id) {
   const j = await (await driveFetch(`drive/v3/files/${encodeURIComponent(id)}?fields=version`)).json();
@@ -481,7 +489,13 @@ async function driveSyncVersion(id) {
 function driveSentTo() { const ui = store.d.ui; return Number(ui.sentUpTo) || Number(ui.lastSync && ui.lastSync.at) || 0; }
 function driveUnsent() {
   const to = driveSentTo();
-  return (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at > to && !h.got).length;
+  return (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at > to && !h.got).length + driveCalcAfter(to);
+}
+const driveCalcAfter = (to) => calcData().log.filter((r) => !r.got && calcSeenAt(r) > to).length; // 途中式の分（v1.39.0）
+// いま端末にある自分の記録が、どこまでファイルに入ったか（時計がずれて先の時刻になっている分も含む）
+function driveUpTo() {
+  const t = store.d.history.reduce((x, h) => (h.got ? x : Math.max(x, h.at)), Date.now());
+  return calcData().log.reduce((x, r) => (r.got ? x : Math.max(x, r.at)), t);
 }
 // 送ったあとに中身が変わった解答（△ を付けた）を、もう一度送る分に戻す
 function driveUnsendFrom(at) {
@@ -494,11 +508,11 @@ function driveKaoriTo() { const ui = store.d.ui; return Number(ui.kaoriUpTo) || 
 function driveKaoriLag() {
   if (!store.d.ui.kaoriFileId) return 0;
   const to = Math.max(driveKaoriTo(), weekStart() - 1);
-  return (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at > to && !h.got).length;
+  return (Array.isArray(store.d.history) ? store.d.history : []).filter((h) => h && h.at > to && !h.got).length + driveCalcAfter(driveKaoriTo());
 }
 // withKey が false のときは、キーを入れない（同期ファイルが共有されているとき。v1.37.0）
 function syncPayload(remote, withKey = true) {
-  const history = mergeAnswers(remote, answersOnly(Array.isArray(store.d.history) ? store.d.history : []), () => true);
+  const history = mergeAnswers(remote.history, answersOnly(Array.isArray(store.d.history) ? store.d.history : []), () => true);
   return {
     format: 'denken3-drill/sync-v1',
     app: APP_VERSION,
@@ -508,14 +522,17 @@ function syncPayload(remote, withKey = true) {
     ...(store.d.ui.kaoriFileId ? { kaoriFileId: store.d.ui.kaoriFileId, kaoriFileName: store.d.ui.kaoriFileName || DRIVE_KAORI_NAME } : {}),
     count: history.length,
     history,
+    ...calcLogPart(calcMerge(calcClean(remote.calcLog), calcData().log)),
   };
 }
+const calcKey = (r) => `calc|${r.id}|${r.start || ''}|${r.at}`;
 // 書いたあとの見直し（v1.37.0）。ver は書いたときの版。別の端末がすぐあとに書いて、この端末の解答 keys が抜けていたら false
 async function driveConfirm(target, ver, keys) {
   if (!ver) return true;
   await new Promise((ok) => setTimeout(ok, drive.confirmWait));
   if ((await driveSyncVersion(target)) === ver) return true;
-  const have = new Set((await driveSyncRead(target)).map((h) => { const c = canonAnswer(h); return `${c.id}|${c.at}`; }));
+  const now = await driveSyncRead(target);
+  const have = new Set(now.history.map((h) => { const c = canonAnswer(h); return `${c.id}|${c.at}`; }).concat(now.calcLog.map(calcKey)));
   return keys.every((k) => have.has(k));
 }
 // onWritten：同期ファイルに書けたら、見直しを待つ前に 1 回だけ呼ぶ（v1.37.1）
@@ -545,17 +562,16 @@ async function driveSync(onWritten) {
       shared = files.some((f) => f.shared === true);
       const before = files.length ? String(files[0].version || '') : '';
       // 同じ名前のファイルが 2 つ以上できていたら（2 台がほぼ同時に初めて作ったとき）、全部読んで合わせ、いちばん古いものに書く
-      let remote = [];
-      for (const f of files) remote = remote.concat(await driveSyncRead(f.id));
-      imported += applyImported(remote);
+      let remote = driveRecs();
+      for (const f of files) remote = driveJoin(remote, await driveSyncRead(f.id));
+      imported += applyImported(remote.history, remote.calcLog);
       payload = syncPayload(remote, !shared);
-      // この時点までの自分の解答が payload に入っている（時計がずれて先の時刻になっている解答も含む）
-      sentTo = store.d.history.reduce((t, h) => (h.got ? t : Math.max(t, h.at)), Date.now());
+      sentTo = driveUpTo(); // この時点までの自分の解答が payload に入っている
       if (!target) break;
       if (tryNo >= 2 || (await driveSyncVersion(target)) === before) break; // 間に別の端末が書いていたら読み直す
     }
     ui.syncShared = shared;
-    const mine = store.d.history.filter((h) => h.at <= sentTo).map((h) => `${h.id}|${h.at}`);
+    const mine = store.d.history.filter((h) => h.at <= sentTo).map((h) => `${h.id}|${h.at}`).concat((payload.calcLog || []).map(calcKey));
     const body = JSON.stringify(payload);
     if (!target) { target = (await driveWrite(DRIVE_SYNC_NAME, body, false)).id; if (onWritten) await onWritten(); break; }
     let ver = '';
@@ -592,7 +608,7 @@ function driveBindSync() {
       const r = await driveSync();
       let k = '';
       if (store.d.ui.kaoriFileId) {
-        try { const w = await driveSaveKaori(); if (w) k = `。共有用ファイルも直近7日（${w.count}件）に更新`; } catch (e) {
+        try { const w = await driveSaveKaori(); if (w) k = `。共有用ファイルも直近7日（${payloadCount(w)}）に更新`; } catch (e) {
           if (/ログインが切れました/.test(e.message)) throw e;
           k = `。共有用ファイルはつまずきました（${e.message}）`;
         }
@@ -677,7 +693,7 @@ async function driveChooseKaori() {
   store.save();
   const week = await driveSaveKaori();
   const other = f.name && f.name !== DRIVE_KAORI_NAME ? `（名前が「${DRIVE_KAORI_NAME}」と違います。合っているか確かめてね）` : '';
-  toast(`「${ui.kaoriFileName}」に直近7日（${week ? week.count : 0}件）を書きました${other}`, 7000);
+  toast(`「${ui.kaoriFileName}」に直近7日（${week ? payloadCount(week) : '0件'}）を書きました${other}`, 7000);
   setTimeout(() => { if (document.getElementById('sync')) viewSettings(); }, 0);
 }
 // 選んだファイルに、直近7日の解答（番号・選んだ符号・正誤・時刻）を、読んで合わせてから上書きする。
@@ -687,8 +703,8 @@ async function driveSaveKaori() {
   const payload = weekPayload();
   if (!payload) return null;
   const from = weekStart();
-  const upTo = store.d.history.reduce((t, h) => (h.got ? t : Math.max(t, h.at)), Date.now()); // ここまでの解答が payload に入っている
-  driveMergeInto(payload, await driveReadAnswers(ui.kaoriFileId), (h) => h.at >= from);
+  const upTo = driveUpTo(); // ここまでの解答が payload に入っている
+  driveMergeInto(payload, await driveReadAnswers(ui.kaoriFileId), (h) => h.at >= from, () => true);
   try {
     await drivePatch(ui.kaoriFileId, JSON.stringify(payload));
   } catch (e) {
@@ -708,7 +724,7 @@ async function driveSaveHistory() {
   if (!payload) { toast('まだ回答履歴がありません'); return; }
   const { where } = await driveWrite(DRIVE_HISTORY_NAME, JSON.stringify(payload), true);
   store.d.ui.lastHistoryDrive = Date.now(); store.save();
-  toast(`回答履歴（${payload.count}件）を Drive の「${where}」に保存しました：${DRIVE_HISTORY_NAME}`, 5000);
+  toast(`回答履歴（${payloadCount(payload)}）を Drive の「${where}」に保存しました：${DRIVE_HISTORY_NAME}`, 5000);
   if (drive.files) drive.files = await driveList();
   setTimeout(() => { if (document.getElementById('backup') && !drive.busy) viewSettings(); }, 0); // 「最後に保存」の表示を更新
 }
@@ -733,7 +749,7 @@ async function driveSaveSince() {
     if (!store.d.ui.kaoriFileId) return '';
     try {
       const w = await driveSaveKaori();
-      return w ? `。共有用ファイルも直近7日（${w.count}件）に更新しました` : '';
+      return w ? `。共有用ファイルも直近7日（${payloadCount(w)}）に更新しました` : '';
     } catch (e) {
       if (/ログインが切れました/.test(e.message)) throw e;
       return `。共有用ファイルはつまずきました（${e.message}）`;
@@ -744,7 +760,7 @@ async function driveSaveSince() {
   const { where } = await driveWrite(name, JSON.stringify(payload), false);
   markCut(from, to);
   const kaoriNote = await saveKaori();
-  toast(`${shortStamp(from)}〜${shortStamp(to)} の解答（${payload.count}件）を「${where}」に保存しました：${name}${syncNote}${kaoriNote}`, 9000);
+  toast(`${shortStamp(from)}〜${shortStamp(to)} の解答（${payloadCount(payload)}）を「${where}」に保存しました：${name}${syncNote}${kaoriNote}`, 9000);
   if (drive.files) drive.files = await driveList();
   setTimeout(() => { if (document.getElementById('since')) viewSettings(); }, 0);
 }
@@ -770,13 +786,13 @@ async function driveSaveToday() {
   if (store.d.ui.kaoriFileId) {
     try {
       const w = await driveSaveKaori();
-      if (w) kaoriNote = `。共有用ファイルも直近7日（${w.count}件）に更新しました`;
+      if (w) kaoriNote = `。共有用ファイルも直近7日（${payloadCount(w)}）に更新しました`;
     } catch (e) {
       if (/ログインが切れました/.test(e.message)) throw e;
       kaoriNote = `。共有用ファイルはつまずきました（${e.message}）`;
     }
   }
-  toast(`今日の解答（${payload.count}件）を「${where}」に保存しました${syncNote}${kaoriNote}`, 8000);
+  toast(`今日の解答（${payloadCount(payload)}）を「${where}」に保存しました${syncNote}${kaoriNote}`, 8000);
   if (drive.files) drive.files = await driveList();
   setTimeout(() => { if (document.getElementById('since')) viewSettings(); }, 0);
 }
@@ -954,29 +970,30 @@ async function driveRestoreAll() {
   // 1. 記録（読むだけ）。読めないファイルがあっても、ほかは続ける
   step('記録を戻しています…');
   const hadKey = !!ui.pickerKey;
-  let remote = []; let bad = '';
+  let remote = driveRecs(); let bad = '';
+  const none = () => !remote.history.length && !remote.calcLog.length;
   const files = await driveSyncFiles();
   for (const f of files) {
-    try { remote = remote.concat(await driveSyncRead(f.id)); } catch (e) { if (lost(e)) throw e; bad = driveErrText(e); }
+    try { remote = driveJoin(remote, await driveSyncRead(f.id)); } catch (e) { if (lost(e)) throw e; bad = driveErrText(e); }
   }
-  if (!remote.length) for (const id of await driveFindIds(DRIVE_HISTORY_NAME)) remote = remote.concat(await driveReadAnswers(id));
+  if (none()) for (const id of await driveFindIds(DRIVE_HISTORY_NAME)) remote = driveJoin(remote, await driveReadAnswers(id));
   drive.files = await driveList();
-  if (!files.length && !remote.length && !drive.files.some(driveIsPack)) {
+  if (!files.length && none() && !drive.files.some(driveIsPack)) {
     drive.token = ''; // 次に押したとき、アカウントを選び直せるように
     throw new Error('この Google アカウントの Drive には、前の記録も問題も見つかりませんでした。もう一度押して、前と同じアカウントを選んでください');
   }
   ui.restorePending = true; // ここから先で止まったら「続きから」を出す
   delete ui.historyClearedAt; // 「すべて消す」のあとでも、自分で戻すと決めたので取り込む
-  const n = applyImported(remote);
+  const n = applyImported(remote.history, remote.calcLog);
   if (!Number(ui.sentUpTo)) ui.sentUpTo = 1; // 戻す前にこの端末で解いた分は「まだ送っていない」のまま
   if (!Number(ui.cutAt)) ui.cutAt = Date.now() + 1; // 戻した分を「新しい解答」に数えない
-  const dev = new Set(remote.map((h) => h && h.device).filter(Boolean)).size;
-  ui.lastSync = { at: Date.now(), imported: n, count: remote.length, devices: dev };
+  const dev = new Set(remote.history.concat(remote.calcLog).map((h) => h && h.device).filter(Boolean)).size;
+  ui.lastSync = { at: Date.now(), imported: n, count: remote.history.length, devices: dev };
   ui.syncBackup = ui.syncBackup || '復旧';
   store.save();
   if (!(await store.flush())) throw new Error('この端末に保存できませんでした。空き容量を確かめて、もう一度押してください');
   rows.push(bad ? [false, '記録', `読めないファイルがありました（${bad}）${n ? `。${n}件は戻しました` : ''}`]
-    : remote.length ? [true, '記録', n ? `解答 ${n}件（${dev || 1}台分）を戻しました` : '全部そろっています']
+    : !none() ? [true, '記録', n ? `解答 ${n}件（${dev || 1}台分）を戻しました` : '全部そろっています']
       : [false, '記録', 'Drive に送った解答は見つかりませんでした']);
   let left = !!bad;
   // 2. ブックマークなど
