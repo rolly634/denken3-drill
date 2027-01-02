@@ -34,11 +34,13 @@ const DRIVE_KAORI_NAME = 'denken3-回答_最新_共有用.json';
 // 回答履歴に入らない記録（ブックマーク・スキップ・公式カード・計算練習の正誤）の控え（v1.37.0）。端末ごとに 1 つなので、2 台で書き合っても混ざらない。
 // 共有しない。復旧のときだけ読む。
 const DRIVE_KEEP_PREFIX = 'denken3-端末の控え_';
+// 今日解く番号（plan-v1、v1.40.0）。デュエが毎晩、Drive コネクタで同じ名前のファイルを作り直す（id は変わる）。アプリは読むだけ
+const DRIVE_PLAN_NAME = 'denken3-今日の番号.json';
 const PICKER_KEY_RE = /^[A-Za-z0-9_-]{20,100}$/;
 
 const drive = { token: '', exp: 0, asking: null, files: null, note: [], busy: '', err: '', area: 'import', folderId: '', saveFolderId: '', mainDenied: false,
   autoErr: '', autoNote: '', autoHold: false, keepLast: '', restore: null, confirmWait: 2000,
-  soon: null, soonWait: 1500, retry: null, retryWait: 5000 };
+  soon: null, soonWait: 1500, retry: null, retryWait: 5000, planAt: 0, planWait: 300000 };
 
 function driveLoadGis() {
   return new Promise((resolve, reject) => {
@@ -265,6 +267,7 @@ function driveRefresh() {
     driveBindSettings();
   }
   document.querySelectorAll('[data-slot="drive-status"]').forEach((el) => { el.innerHTML = driveStatusInner(el.dataset.area); });
+  if (typeof planPaint === 'function') planPaint(); // 今日の番号（v1.40.0）
   // ほかの欄の Drive のボタンも、作業中は押せないようにする
   document.querySelectorAll('[data-drive], [data-act="drive-since"], [data-act="drive-today"]').forEach((el) => {
     if (el.tagName === 'BUTTON' && el.dataset.drive !== 'save-key') el.disabled = !!drive.busy;
@@ -285,6 +288,9 @@ async function driveRun(label, fn, area = 'import') {
   }
   drive.busy = '';
   driveRefresh();
+  if (drive.err) return;
+  drivePlanSoon();
+  if (area === 'since' || area === 'sync') driveKeepSoon(); // 手で送ったときも、設定などを控える（v1.40.0）
 }
 
 function driveBindSettings() {
@@ -840,6 +846,7 @@ async function driveAuto({ ask = false, hand = false } = {}) {
   }
   drive.busy = '';
   driveRefresh();
+  if (!drive.autoErr) drivePlanSoon();
   if (!drive.autoErr && driveUnsent() && driveSignedIn()) { await driveAuto(); return; } // 送っているあいだに解いた分
   // 届かなかった分は、画面を開いているあいだに少し待って 1 回ずつやり直す。閉じていれば、戻ってきたときに送る（v1.37.1）
   if ((driveUnsent() || driveKaoriLag()) && driveSignedIn() && document.visibilityState !== 'hidden') {
@@ -886,43 +893,126 @@ document.addEventListener('click', (e) => {
   const el = e.target.closest && e.target.closest('[data-drive]');
   if (!el || drive.busy) return;
   if (el.dataset.drive === 'auto') driveAuto({ hand: true });
+  else if (el.dataset.drive === 'plan') driveRun('今日の番号を受け取っています…', drivePlanPull, 'plan');
   else if (el.dataset.drive === 'restore') driveRun('前の記録と問題を戻しています…', driveRestoreAll, 'restore');
 });
 document.addEventListener('change', (e) => {
   if (!e.target.matches || !e.target.matches('[data-drive="auto-on"]')) return;
   store.d.ui.autoSend = e.target.checked; store.save();
+  driveKeepSoon();
   toast(e.target.checked ? '解き終わるたびに自動で送ります' : '自動で送るのをやめました');
 });
-window.addEventListener('online', () => { if (store.d) { if (!drive.busy) drive.autoErr = ''; driveAutoPaint(); driveAuto(); } });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && store.d) driveAuto(); });
+window.addEventListener('online', () => { if (store.d) { if (!drive.busy) drive.autoErr = ''; driveAutoPaint(); driveAuto(); drivePlanSoon(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && store.d) { driveAuto(); drivePlanSoon(); } });
 
-/* ---------- 端末の控え（回答履歴に入らない記録。v1.37.0） ---------- */
-function driveKeepBody() {
+/* ---------- 今日の番号を受け取る（v1.40.0。画面は plan.js） ----------
+   同じ名前のファイルのうち、いちばん新しいものを読む。だれかが共有してきた同じ名前のファイルは読まない（'me' in owners）。
+   読めない・見つからないときは、前に受け取ったものを残して、理由を投げる。 */
+async function drivePlanPull() {
+  const q = encodeURIComponent(`name='${DRIVE_PLAN_NAME}' and 'me' in owners and trashed=false`);
+  const r = await (await driveFetch(`drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&pageSize=10`)).json();
+  const files = (r.files || []).filter((f) => f.name === DRIVE_PLAN_NAME)
+    .sort((a, b) => String(b.modifiedTime || '').localeCompare(String(a.modifiedTime || '')));
+  drive.planAt = Date.now();
+  if (!files.length) throw new Error(`Drive に「${DRIVE_PLAN_NAME}」がまだありません`);
+  const ui = store.d.ui;
+  const sig = (f) => `${f.id}|${f.modifiedTime || ''}`;
+  if (ui.plan && ui.planFile === sig(files[0])) return false; // もう受け取ってある
+  for (const f of files) {
+    let plan = null;
+    try { plan = planClean(JSON.parse(await (await driveFetch(`drive/v3/files/${encodeURIComponent(f.id)}?alt=media`)).text())); } catch (e) {
+      if (!(e instanceof SyntaxError) && !(e && e.status === 404)) throw e; // 作り直している途中で消えた・壊れている → 次に新しいもの
+    }
+    if (plan) { ui.plan = plan; ui.planFile = sig(f); store.save(); planPaint(); return true; }
+  }
+  throw new Error(`「${DRIVE_PLAN_NAME}」の中身を読めませんでした。前に受け取った番号をそのまま出しています`);
+}
+// 静かに受け取る。ログインが生きているときだけ・続けては読まない。だめでも何も出さない（前の番号が残る）
+function drivePlanSoon() {
+  if (typeof planClean !== 'function' || !store.d || store.readFailed || !driveLinked() || !driveSignedIn() || navigator.onLine === false) return;
+  if (Date.now() - drive.planAt < drive.planWait) return;
+  drive.planAt = Date.now();
+  drivePlanPull().catch(() => {});
+}
+
+/* ---------- 端末の控え（回答履歴に入らない記録。v1.37.0） ----------
+   v1.40.0 から、自分で決めた設定も入れる：かおりのチャットのアドレス、自動で送るか、アウトプット／インプット。
+   科目などの絞り込みは入れない（戻したときに、問題が減ったように見えるため）。
+   API キーはここには入れない（同期ファイルだけ）。アドレスも、控えのファイルがだれかと共有されていたら入れない。 */
+function driveKeepBody(withUrl = true) {
   const d = store.d;
+  const u = d.ui;
+  const url = withUrl ? kaoriUrl() : '';
   return {
     bookmarks: d.bookmarks, skips: d.skips, cprog: d.cprog, calcStats: (d.calc && d.calc.stats) || {},
-    ui: { showKotan: !!d.ui.showKotan, orderText: String(d.ui.orderText || '') },
+    ui: {
+      showKotan: !!u.showKotan, orderText: String(u.orderText || ''),
+      ...(url ? { kaoriUrl: url } : {}), ...(u.autoSend === false ? { autoSend: false } : {}), ...(u.mode === 'input' ? { mode: 'input' } : {}),
+    },
   };
 }
-async function driveSaveKeep() {
-  const body = driveKeepBody();
-  const empty = !body.bookmarks.length && !body.skips.length && !Object.keys(body.cprog).length && !Object.keys(body.calcStats).length;
-  const sig = JSON.stringify(body);
-  if (empty || sig === drive.keepLast) return; // 空の控えは書かない・変わっていなければ書かない
-  const me = deviceId();
-  await driveWrite(`${DRIVE_KEEP_PREFIX}${me}.json`, JSON.stringify({ format: 'denken3-drill/keep-v1', app: APP_VERSION, device: me, exportedAt: new Date().toISOString(), data: body }), true);
-  drive.keepLast = sig;
+const driveKeepBare = (b) => !b.bookmarks.length && !b.skips.length && !Object.keys(b.cprog).length && !Object.keys(b.calcStats).length;
+// 続けて呼ばれても 1 つずつ書く（同じ名前のファイルを 2 つ作らないように）
+let driveKeepChain = Promise.resolve();
+function driveSaveKeep() {
+  const run = driveKeepChain.then(driveWriteKeep);
+  driveKeepChain = run.catch(() => {});
+  return run;
 }
-// 全部の端末の控えを合わせて足す。この端末にあるものは消さない。戻した件数を返す
+async function driveWriteKeep() {
+  const first = driveKeepBody();
+  if (driveKeepBare(first) && !first.ui.kaoriUrl && first.ui.autoSend !== false) return; // 空の控えは書かない
+  if (JSON.stringify(first) === drive.keepLast) return; // 変わっていなければ書かない
+  const me = deviceId();
+  const name = `${DRIVE_KEEP_PREFIX}${me}.json`;
+  const q = encodeURIComponent(`name='${name}' and 'me' in owners and trashed=false`);
+  const old = ((await (await driveFetch(`drive/v3/files?q=${q}&fields=files(id,name,shared)&pageSize=10`)).json()).files || []).filter((f) => f.name === name);
+  const body = driveKeepBody(!old.some((f) => f.shared === true));
+  if (driveKeepBare(body) && old.length) {
+    // 記録が空で設定だけあるとき：前の控えのブックマークなどを、空で上書きしない
+    const j = await (await driveFetch(`drive/v3/files/${encodeURIComponent(old[0].id)}?alt=media`)).json();
+    if (j && j.format === 'denken3-drill/keep-v1' && j.data) Object.assign(body, j.data, { ui: body.ui });
+  }
+  const text = () => JSON.stringify({ format: 'denken3-drill/keep-v1', app: APP_VERSION, device: me, exportedAt: new Date().toISOString(), data: body });
+  const { id } = await driveWrite(name, text(), true);
+  if (!old.length && id && body.ui.kaoriUrl) {
+    // 初めて作った控えが、フォルダの共有を引きついでいたら、アドレスを抜いて書き直す
+    const f = await (await driveFetch(`drive/v3/files/${encodeURIComponent(id)}?fields=shared`)).json();
+    if (f.shared === true) { delete body.ui.kaoriUrl; await drivePatch(id, text()); }
+  }
+  drive.keepLast = JSON.stringify(first);
+}
+// 設定を変えたとき：ログインが生きていれば、すぐ控える。無ければ、次に送るときに一緒に入る
+function driveKeepSoon() {
+  if (!driveLinked() || !driveSignedIn() || drive.busy || navigator.onLine === false) return;
+  driveSaveKeep().catch(() => {});
+}
+// 控えにある設定を、この端末でまだ決めていないものだけに入れる。戻した設定の名前を返す
+function driveRestoreUi(list) {
+  const ui = store.d.ui;
+  const got = [];
+  // アドレスは、入れてあるいちばん新しい控えから（もう 1 台の控えに無くても戻るように）。ほかは、いちばん新しい控えのもの
+  const url = list.map((x) => cleanKaoriUrl(x.kaoriUrl)).find(Boolean);
+  if (url && !kaoriUrl() && setKaoriUrl(url)) got.push('かおりのチャットのアドレス');
+  const u = list[0] || {};
+  if (u.autoSend === false && ui.autoSend === undefined) { ui.autoSend = false; got.push('「自動で送らない」'); }
+  if (u.mode === 'input' && ui.mode === 'output') { ui.mode = 'input'; got.push('インプットの画面'); }
+  if (u.showKotan && !ui.showKotan) { ui.showKotan = true; got.push('工担 2デジの表示'); }
+  if (u.orderText && !ui.orderText) { ui.orderText = String(u.orderText).slice(0, 5000); got.push('出題リスト'); }
+  return got;
+}
+// 全部の端末の控えを合わせて足す。この端末にあるものは消さない。{ n: 戻した件数, ui: 戻した設定の名前 } を返す
 async function driveRestoreKeep() {
   const q = encodeURIComponent(`name contains '${DRIVE_KEEP_PREFIX}' and 'me' in owners and trashed=false`);
   const r = await (await driveFetch(`drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&pageSize=20`)).json();
-  const files = (r.files || []).filter((f) => String(f.name).startsWith(DRIVE_KEEP_PREFIX));
+  const files = (r.files || []).filter((f) => String(f.name).startsWith(DRIVE_KEEP_PREFIX))
+    .sort((a, b) => String(b.modifiedTime || '').localeCompare(String(a.modifiedTime || '')));
   const d = store.d;
   const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {});
   const calc = calcData();
   let n = 0;
-  for (const [i, f] of files.entries()) {
+  const uis = [];
+  for (const f of files) {
     const j = await (await driveFetch(`drive/v3/files/${encodeURIComponent(f.id)}?alt=media`)).json();
     if (!j || j.format !== 'denken3-drill/keep-v1') continue;
     const k = obj(j.data);
@@ -933,14 +1023,10 @@ async function driveRestoreKeep() {
     [[d.cprog, k.cprog], [calc.stats, k.calcStats]].forEach(([to, from]) => Object.entries(obj(from)).forEach(([id, p]) => {
       if (p && Number(p.n) > 0 && !(to[id] && Number(to[id].n) >= Number(p.n))) { to[id] = p; n += 1; }
     }));
-    if (i === 0) { // いちばん新しい控え
-      const u = obj(k.ui);
-      if (u.showKotan) d.ui.showKotan = true;
-      if (u.orderText && !d.ui.orderText) d.ui.orderText = String(u.orderText).slice(0, 5000);
-    }
+    uis.push(obj(k.ui)); // 新しい順
   }
   d.skips.sort((a, b) => a.at - b.at);
-  return n;
+  return { n, ui: driveRestoreUi(uis) };
 }
 
 /* ---------- 空の端末を 1 回で戻す（v1.37.0） ----------
@@ -953,7 +1039,7 @@ function driveRestoreHTML() {
   driveWarm();
   const again = !!store.d.ui.restorePending;
   return `<div class="callout" id="restore">
-      <p><b>${again ? '戻している途中です。' : 'この端末には、まだ記録がありません。'}</b>${again ? 'もう一度押すと、残りを続きから入れます。' : '前に使っていたなら、Drive に送ってある記録・キー・問題を 1 回で戻せます。'}</p>
+      <p><b>${again ? '戻している途中です。' : 'この端末には、まだ記録がありません。'}</b>${again ? 'もう一度押すと、残りを続きから入れます。' : '前に使っていたなら、Drive に送ってある記録・設定・キー・問題を 1 回で戻せます。'}</p>
       ${rows}
       <button class="btn primary block" data-drive="restore" ${drive.busy ? 'disabled' : ''}>${I.download}${again ? '続きから戻す' : 'Drive から全部戻す'}</button>
       ${driveStatusHTML('restore')}
@@ -999,8 +1085,9 @@ async function driveRestoreAll() {
   // 2. ブックマークなど
   try {
     const k = await driveRestoreKeep();
-    if (k) rows.push([true, 'ブックマーク・カード・計算練習', `${k}件を戻しました`]);
-  } catch (e) { if (lost(e)) throw e; left = true; rows.push([false, 'ブックマーク・カード・計算練習', driveErrText(e)]); }
+    if (k.n) rows.push([true, 'ブックマーク・カード・計算練習', `${k.n}件を戻しました`]);
+    if (k.ui.length) rows.push([true, '設定', `${k.ui.join('・')}を戻しました`]);
+  } catch (e) { if (lost(e)) throw e; left = true; rows.push([false, 'ブックマーク・カード・計算練習・設定', driveErrText(e)]); }
   // 3. キー。中身は画面に出さない
   rows.push(ui.pickerKey ? [true, 'キー', hadKey ? 'もう入っています' : '戻しました']
     : [false, 'キー', 'Drive に控えがありませんでした。設定の「API キーを貼る」に、もう一度貼ってください']);
@@ -1010,6 +1097,8 @@ async function driveRestoreAll() {
   if (p.bad.length) left = true;
   rows.push(p.bad.length ? [false, '問題', `${p.done}個のパックを入れました。入らなかったもの：${p.bad.join('、')}`]
     : p.packs ? [true, '問題', `${allQ().length}問がそろいました`] : [false, '問題', 'Drive にまとめパックが見つかりませんでした']);
+  // 5. 今日の番号。無くても、戻せなかったとは数えない（v1.40.0）
+  try { await drivePlanPull(); rows.push([true, '今日の番号', '受け取りました']); } catch (e) { if (lost(e)) throw e; }
   if (!left) delete ui.restorePending;
   store.save(); await store.flush();
   drive.restore = { rows };

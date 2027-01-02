@@ -125,6 +125,25 @@ a { color: var(--accent); }
 .callout { border: 1px dashed var(--line); border-radius: var(--radius); padding: 16px; margin: 0 0 16px; background: var(--surface); }
 .callout p { margin: 0 0 12px; color: var(--ink-2); }
 
+/* 今日の番号（v1.40.0） */
+.plan { margin: 0 0 16px; padding: 14px 16px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+.plan h2 { margin: 0 0 8px; font-size: 17px; line-height: 1.4; }
+.plan h2 small { margin-left: 8px; font-size: 13px; font-weight: 500; color: var(--ink-3); }
+.plan p { margin: 0 0 10px; }
+.plan .btn { margin: 0 0 10px; }
+.plan-row > b { display: block; margin-bottom: 4px; font-size: 13px; color: var(--ink-3); }
+.plan-nos { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-no { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); font-weight: 700; font-variant-numeric: tabular-nums; }
+.plan-no small { font-size: 12px; font-weight: 500; color: var(--ink-3); }
+.plan-no em { font-style: normal; font-size: 13px; color: var(--ink-3); }
+.plan-no em.ok { color: var(--ok); }
+.plan-no em.ng { color: var(--ng); }
+.plan-no.done { color: var(--ink-3); background: var(--surface-2); }
+.plan-span { display: block; margin-top: 4px; font-size: 12px; color: var(--ink-3); }
+.plan-sub, .plan-miss { font-size: 14px; color: var(--ink-2); }
+.plan-done { font-size: 14px; font-weight: 700; color: var(--ok); }
+.plan .plan-foot { margin: 0; font-size: 12px; color: var(--ink-3); }
+
 /* ---------- buttons ---------- */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;

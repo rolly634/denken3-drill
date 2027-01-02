@@ -6,7 +6,7 @@
    IndexedDB が使えないときだけ、前と同じ localStorage に保存する。
    ========================================================= */
 
-const APP_VERSION = '1.39.0';
+const APP_VERSION = '1.40.0';
 const KEY = 'denken3-drill:v1';
 const SUBJECTS = ['理論', '電力', '機械', '法規', '物理', '数学', '積分', '工担基礎', '工担技術', '工担法規'];
 const KANA = ['ア', 'イ', 'ウ', 'エ', 'オ', 'カ'];
@@ -843,6 +843,7 @@ function viewHome() {
     ${store.readFailed ? readFailedHTML() : typeof driveRestoreHTML === 'function' ? driveRestoreHTML() : ''}
     ${qs.length || store.readFailed ? '' : `<div class="callout"><p>まだ問題がありません。Claude が作った問題ファイル（.json）を取り込むと演習を始められます。</p>
       <a class="btn block" href="#/settings">${I.upload}問題を取り込む</a></div>`}
+    ${typeof planSlot === 'function' ? planSlot() : ''}
     ${typeof driveAutoSlot === 'function' ? driveAutoSlot('home') : ''}
     <nav class="menu">
       <a class="menu-item ${resumeOn ? 'primary' : ''}" href="#/resume" aria-disabled="${!resumeOn}">
@@ -1918,7 +1919,8 @@ function kaoriText(sess, { partial = false } = {}) {
   ].join('\n');
 }
 /* コピーしたら、かおりのチャットも開く（v1.38.0）
-   開き先（claude.ai のアドレス）は、この端末の localStorage にだけ置く。バックアップ・書き出し・Drive には入れない（store.d に入れない）。
+   開き先（claude.ai のアドレス）は、この端末の localStorage に置く。バックアップ・書き出し・共有用ファイルには入れない（store.d に入れない）。
+   v1.40.0 から、Drive の「端末の控え」（共有しない、自分だけのファイル）にだけ入れて、「Drive から全部戻す」で一緒に戻す。
    - コピーが終わってから開く。コピーできなかったときは開かない（中身がないまま画面だけ移らないように）
    - Drive に送っている途中なら、送り終わるまで少し待つ（最長 kaoriWait）。間に合わない分は、アプリに戻ったときに driveAuto が送り直す
    - 自動で開けなくてもいいように、開くボタンも出す。このアプリの画面は残る（別の画面で開く） */
@@ -1998,7 +2000,7 @@ function kaoriSetHTML() {
         <button class="btn" data-act="kaori-save">保存</button>
         ${url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">開いて確かめる</a><button class="btn" data-act="kaori-off">開かないようにする</button>` : ''}
       </div>
-      <p class="fine left">アドレスはこの端末の中だけに置きます。バックアップにも Drive にも入らないので、端末ごとに 1 回入れてください。</p>
+      <p class="fine left">アドレスは、この端末と、共有しない自分だけの控え（Drive）に置きます。入れるのは端末ごとに 1 回で、スマホを替えたときは「Drive から全部戻す」で一緒に戻ります。</p>
     </div>`;
 }
 document.addEventListener('click', (e) => {
@@ -2011,6 +2013,7 @@ document.addEventListener('click', (e) => {
     if (!setKaoriUrl(url)) { toast('この端末に保存できませんでした', 5000); return; }
     toast('保存しました。次から、コピーしたあとに開きます');
   } else { setKaoriUrl(''); toast('コピーだけにしました'); }
+  if (typeof driveKeepSoon === 'function') driveKeepSoon();
   box.outerHTML = kaoriSetHTML();
 });
 

@@ -505,9 +505,9 @@ def kaori_opens_after_copy(P):
     P.js("()=>{ window.__opened=[]; kaoriWait=300; drive.confirmWait=60000; }")
     _solve(P); P.pg.click('[data-act="kaori"]'); P.pg.wait_for_timeout(1000)
     assert P.js("()=>window.__opened.length") == 1
-    # アドレスは端末の中だけ：バックアップ・同期・共有用・控えのどれにも入らない
+    # アドレスを入れるのは、端末と、共有しない控えだけ（v1.40.0）。バックアップ・同期・共有用には入らない
     assert "chan_TEST123" not in P.js("()=>JSON.stringify(store.d)")
-    assert all("chan_TEST123" not in str(f.get("body")) for f in D.f.values())
+    assert all("chan_TEST123" not in str(f.get("body")) for f in D.f.values() if not f["name"].startswith("denken3-端末の控え_"))
     # 計算練習の「Claude に聞く文をコピー」でも同じように開く
     P.js("()=>{ window.__state=null; window.__opened=[]; calcStart(Object.keys(calcData().templates)[0]); }"); P.pg.wait_for_timeout(200)
     P.js("()=>{ const L=calcData().live; L.done=true; calcRender(); }")
@@ -2301,6 +2301,212 @@ def dup_split_returns_records(P):
     # 「かおりに送る」で、分かれた番号を「同じ問題」と書かない
     t = P.js("()=>{ const h=store.d.history[4]; return kaoriName(h, store.d.questions[h.id]); }")
     assert "T901" in t and "同じ問題" not in t, t
+
+
+# ---------------- 今日の番号（v1.40.0） ----------------
+def _plan_qs():
+    """過去問の形の作りもの：T001〜T010 と E001。T005 は T001 と同じ問題（重複表はテスト用に差しかえる）。"""
+    def q(no, subject="理論"):
+        i = no.lower()
+        return {"id": f"p-{i}", "no": no, "subject": subject, "unit": "テスト", "source": f"作りもの {no}", "order": int(no[1:]),
+                "text": f"{no} の答えは{{{{1}}}}", "blanks": [{"label": "1", "choices": ["あ", "い"], "answer": 0}], "explanation": ""}
+    return json.dumps({"format": "denken3-drill/v1", "questions": [q(f"T{n:03d}") for n in range(1, 11)] + [q("E001", "電力")]}, ensure_ascii=False)
+
+
+def _day(offset=0):
+    """テスト中の「今日」（朝 4 時区切り）から offset 日の日付。"""
+    import datetime
+    return (datetime.datetime.now() - datetime.timedelta(hours=4) + datetime.timedelta(days=offset)).strftime("%Y-%m-%d")
+
+
+def _plan(**kw):
+    import datetime
+    return dict({"format": "denken3-drill/plan-v1", "updatedAt": (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).isoformat(),
+                 "days": [{"date": _day(), "do": ["T001", "T002 (b)だけ", "T003★"], "more": ["T004"]}, {"date": _day(1), "do": ["T006"]}, {"date": _day(2), "do": [], "note": "お休み"}],
+                 "weeks": [{"from": _day(-1), "to": _day(5), "title": "理論の枠", "do": ["T007", "T008"]}],
+                 "next": ["T001", "T009", "T010", "E001", "T006"]}, **kw)
+
+
+def _ans_play(P, ok=True):
+    """いま出ている問題に答えて、次へ進む。"""
+    P.js("(ok)=>{ const s=store.d.session; const q=store.d.questions[s.queue[s.pos]]; viewPlay(); s.cur.picks=q.blanks.map((b)=>ok?b.answer:1-b.answer); grade(q); nextQuestion(); }", ok)
+
+
+LINKED = "()=>{ store.d.ui.lastSync={at:1,imported:0,count:0,devices:1}; store.d.ui.syncBackup='x'; store.save(); }"
+
+
+@test
+def plan_today_from_drive(P):
+    # 受け取る → トップに今日の番号 → 押すとその順 → 解くと印がつく → 開き直しても、ログインなしで残っている
+    D = FakeDrive()
+    D.put("denken3-今日の番号.json", _plan(days=[{"date": _day(), "do": ["T010"]}]), fid="OLD")
+    D.put("denken3-今日の番号.json", _plan(), fid="PL")
+    D.put("denken3-今日の番号.json", _plan(days=[{"date": _day(), "do": ["E001"]}]), fid="EVIL", foreign=True)  # だれかが共有してきた同じ名前のファイル
+    _use(P, D)
+    P.paste(_plan_qs()); P.open("#/")
+    assert not P.pg.query_selector("#plan")  # Drive とつないでいない端末には出さない
+    P.js(LINKED); P.open("#/")
+    assert "まだ受け取っていません" in P.pg.inner_text("#plan")
+    P.js(LIVE); P.pg.click('#plan [data-drive="plan"]'); P.pg.wait_for_timeout(500)
+    t = P.pg.inner_text("#plan")
+    assert "T001" in t and "(b)だけ" in t and "T003" in t and "今日の3問を解く" in t and "元気なら" in t and "理論の枠" in t, t
+    assert "★" not in t and "もっと解くなら" not in t and "T010" not in t, t
+    assert not D.log, D.log  # 読むだけ
+    P.pg.click('#plan [data-plan="go"]'); P.pg.wait_for_timeout(300)
+    assert P.js("()=>store.d.session.queue") == ["p-t001", "p-t002", "p-t003"] and P.js("()=>store.d.session.title") == "今日の番号"
+    _ans_play(P); _ans_play(P, False)
+    # 途中でトップに戻ると「続きを解く」。閉じて開き直しても（ログインは無い）同じ
+    P.js("async()=>{ await store.flush(); }"); P.reload(); P.open("#/")
+    t = P.pg.inner_text("#plan")
+    assert "続きを解く（3/3）" in t and "○" in t and "×" in t and P.js("()=>drive.token") == "", t
+    _ans_play(P); P.open("#/")
+    t = P.pg.inner_text("#plan")
+    assert "今日の分は終わり" in t and "元気なら、あと1問" in t, t
+    assert "今日の番号" in P.js("()=>kaoriText(store.d.lastSession)")
+    # 押した番号から始まり、残りが続く
+    P.pg.click('#plan [data-id="p-t008"]'); P.pg.wait_for_timeout(200)
+    assert P.js("()=>store.d.session.queue") == ["p-t008", "p-t007"]
+    _ans_play(P); _ans_play(P)
+    P.open("#/"); P.pg.click('#plan [data-group="more"][data-plan="go"]'); P.pg.wait_for_timeout(200); _ans_play(P)
+    # 全部済んだら、積み上げリストの上から、触っていないものを 3 つ
+    P.open("#/")
+    t = P.pg.inner_text("#plan")
+    assert "もっと解くなら" in t and P.js("()=>[...document.querySelectorAll('#plan [data-group=\"next\"]')].map((e)=>e.dataset.id)") == ["p-t009", "p-t010", "p-e001"], t
+
+
+@test
+def plan_days_and_marks(P):
+    # 日ごとの出し分け・休みの日・期間の外・先取り・スキップ・途中式・重複の番号・入っていない番号・形の崩れたファイル
+    P.paste(_plan_qs()); P.js(LINKED)
+    put = lambda p: P.js("(p)=>{ store.d.ui.plan=planClean(p); store.save(); render(); }", p)
+    P.open("#/"); put(_plan())
+    shift = lambda n: P.js("(n)=>{ window.__off=n*86400000; render(); }", n)
+    P.js("()=>{ const real=Date.now.bind(Date); window.__off=0; Date.now=()=>real()+window.__off; }")
+    shift(1)
+    assert "T006" in P.pg.inner_text("#plan") and "今日の1問を解く" in P.pg.inner_text("#plan")
+    shift(2)
+    t = P.pg.inner_text("#plan")
+    assert "お休み" in t and not P.pg.query_selector("#plan [data-plan]"), t
+    shift(4)  # 日ごとの番号が無い日：週の枠は出る
+    t = P.pg.inner_text("#plan")
+    assert "まだ並んでいません" in t and "理論の枠を解く（2問）" in t and "T001" not in t, t
+    shift(30)  # 期間が全部過ぎた
+    t = P.pg.inner_text("#plan")
+    assert "まだ並んでいません" in t and "もっと解くなら" in t and "理論の枠" not in t, t
+    shift(0)
+    # 並べたあとの先取り：◯ は済み、✕ は今日また出す
+    P.js("()=>{ const t=studyDayStart(Date.now())-60000; store.d.ui.plan.at=t-60000; store.d.history.push({id:'p-t001',at:t,ok:true,picks:[0],results:[true]},{id:'p-t002',at:t,ok:false,picks:[1],results:[false]},{id:'p-t003',at:t,ok:true,unsure:true,picks:[0],results:[true]}); render(); }")
+    assert P.js("()=>planView().main.map((x)=>x.st)") == ["ok", "", ""]
+    # 並べる前に解いた分は、もう織りこみ済みなので数えない
+    P.js("()=>{ store.d.ui.plan.at=studyDayStart(Date.now())-30000; }")
+    assert P.js("()=>planView().main.map((x)=>x.st)") == ["", "", ""]
+    # 今日スキップした・途中式で最後まで解いた
+    P.js("()=>{ const t=Date.now(); store.d.skips.push({id:'p-t002',at:t}); calcData().log.push({id:'p-t003-calc',q:'p-t003',no:'T003',start:t-9,at:t,done:true,steps:['◯'],misses:[0]}); render(); }")
+    assert P.js("()=>planView().main.map((x)=>x.st)") == ["", "skip", "calc"] and "途中式" in P.pg.inner_text("#plan")
+    # 途中でやめた途中式は済みにしない
+    P.js("()=>{ calcData().log[calcData().log.length-1].done=false; }")
+    assert P.js("()=>planView().main[2].st") == ""
+    # 別の回の番号：代表の問題が出て、もとの番号が残る。同じ問題は 2 回出さない。入っていない番号は知らせる
+    P.js("()=>{ store.d.history=[]; setDupTable({same:{T001:['T005']},similar:[],src:{}}); foldAliases(); }")
+    put(_plan(days=[{"date": _day(), "do": ["t5", "T001", {"no": "T6", "note": "図を見る"}, "M999", 12, None, "<b>x</b>"]}]))
+    v = P.js("()=>planView()")
+    assert [(x["no"], x["id"]) for x in v["main"]] == [("T005", "p-t001"), ("T006", "p-t006")] and v["missing"] == ["M999"], v
+    t = P.pg.inner_text("#plan")
+    assert "入っていない番号：M999" in t and "図を見る" in t, t
+    P.pg.click('#plan [data-plan="go"]'); P.pg.wait_for_timeout(200)
+    assert P.js("()=>store.d.session.via") == {"p-t001": "T005"}
+    # 書き添えの文は、そのまま文字として出す
+    P.js("()=>{ store.d.session=null; }")
+    put(_plan(days=[{"date": _day(), "do": ["T001 <img src=x>"], "note": "<img src=x>"}]))
+    assert P.pg.locator("#plan img").count() == 0 and "<img" in P.pg.inner_text("#plan")
+    for bad in [None, [], {"format": "x"}, {"format": "denken3-drill/plan-v1"}, {"format": "denken3-drill/plan-v1", "days": "x", "weeks": {}, "next": [1]}]:
+        assert P.js("(p)=>planClean(p)", bad) is None, bad
+
+
+@test
+def plan_refreshes_quietly(P):
+    # 解き終わって送ったあとに、新しい番号を黙って受け取る。作り直しで id が変わっても、壊れていても、前の番号は消えない
+    D = FakeDrive()
+    D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "history": []}, fid="S1")
+    D.put("denken3-今日の番号.json", _plan(), fid="P1")
+    _use(P, D)
+    P.paste(_plan_qs()); P.js(LINKED); P.js(LIVE); P.js("()=>{ drive.planWait=0; }")
+    _solve(P, "p-t009"); P.pg.wait_for_timeout(900)
+    assert P.js("()=>store.d.ui.plan.days[0].do.length") == 3
+    del D.f["P1"]; D.put("denken3-今日の番号.json", _plan(days=[{"date": _day(), "do": ["T010"]}]), fid="P2")
+    P.open("#/"); P.js("()=>document.dispatchEvent(new Event('visibilitychange'))"); P.pg.wait_for_timeout(500)
+    assert "T010" in P.pg.inner_text("#plan") and "T001" not in P.pg.inner_text("#plan")
+    # いちばん新しいファイルが壊れている → その次に新しいものを使う
+    D.put("denken3-今日の番号.json", "{こわれた", fid="P3")
+    P.js("()=>drivePlanPull()"); P.pg.wait_for_timeout(300)
+    assert P.js("()=>store.d.ui.plan.days[0].do[0].no") == "T010"
+    # 全部読めない・無い → 前の番号を残して、押したときだけ理由を出す
+    D.f = {k: v for k, v in D.f.items() if k not in ("P2", "P3")}
+    P.js("()=>document.dispatchEvent(new Event('visibilitychange'))"); P.pg.wait_for_timeout(300)
+    assert "T010" in P.pg.inner_text("#plan") and "ありません" not in P.pg.inner_text("#plan")
+    P.pg.click('#plan [data-drive="plan"]'); P.pg.wait_for_timeout(400)
+    assert "T010" in P.pg.inner_text("#plan") and "まだありません" in P.pg.inner_text("#plan")
+    # ログインが無いときは、勝手にログイン画面を出さない
+    P.js("()=>{ window.__asks=0; window.google={accounts:{oauth2:{initTokenClient:()=>({requestAccessToken:()=>{ window.__asks++; }})}}}; drive.token=''; drivePlanSoon(); document.dispatchEvent(new Event('visibilitychange')); }")
+    P.pg.wait_for_timeout(200)
+    assert P.js("()=>window.__asks") == 0
+
+
+@test
+def settings_kept_and_restored(P):
+    # 設定を Drive の控えに入れて、空の端末で「全部戻す」と一緒に戻る。キーは控えに入れない。共有されていたらアドレスも入れない
+    URL = "https://claude.ai/chat/TEST-settings-1"
+    D = FakeDrive()
+    D.put("denken3-回答履歴_同期.json", {"format": "denken3-drill/sync-v1", "history": []}, fid="S1")
+    D.put("denken3-pack_A.json", F.pack_file(), fid="PA")
+    D.put("denken3-今日の番号.json", _plan(), fid="PL")
+    _use(P, D)
+    keep = lambda: json.loads(D.named("denken3-端末の控え_")[0]["body"])["data"]
+    P.paste(F.pack_file()); P.js(LINKED); P.js(LIVE)
+    P.js("(k)=>{ store.d.ui.pickerKey=k; store.d.ui.mode='input'; store.d.bookmarks=['t-q3']; }", KEY)
+    # アドレスを保存したら、解かなくてもすぐ控える
+    P.open("#/settings"); P.js("()=>document.querySelector('#kaori-link').open=true")
+    P.pg.fill('#kaori-link [data-act="kaori-url"]', URL); P.pg.click('#kaori-link [data-act="kaori-save"]'); P.pg.wait_for_timeout(400)
+    assert keep()["ui"]["kaoriUrl"] == URL and keep()["ui"]["mode"] == "input" and keep()["bookmarks"] == ["t-q3"], keep()
+    assert KEY not in D.named("denken3-端末の控え_")[0]["body"]
+    # 続けて控えても、ファイルは 1 つのまま
+    P.js("()=>{ drive.keepLast=''; driveSaveKeep(); store.d.ui.autoSend=false; driveSaveKeep(); }"); P.pg.wait_for_timeout(400)
+    assert len(D.named("denken3-端末の控え_")) == 1 and keep()["ui"]["autoSend"] is False
+    # 記録が空になっても、設定だけの控えで前のブックマークを消さない
+    P.js("()=>{ store.d.bookmarks=[]; store.d.ui.orderText='T001'; driveSaveKeep(); }"); P.pg.wait_for_timeout(400)
+    assert keep()["bookmarks"] == ["t-q3"] and keep()["ui"]["orderText"] == "T001"
+    # 新しい端末（空）で戻す。もう 1 台の、もっと新しい控えにアドレスが無くても戻る
+    D.put("denken3-端末の控え_dPAD.json", {"format": "denken3-drill/keep-v1", "device": "dPAD", "data": {"bookmarks": [], "ui": {"showKotan": False, "orderText": "", "kaoriUrl": "https://evil.example/x"}}}, modifiedTime="2027-12-31T00:00:00Z")
+    Q = Page(P.browser)
+    try:
+        _use(Q, D); n = len(D.log)
+        Q.open("#/"); Q.js(LIVE); Q.pg.click('[data-drive="restore"]'); Q.pg.wait_for_timeout(1200)
+        t = Q.pg.inner_text("#restore")
+        assert Q.js("()=>kaoriUrl()") == URL and "かおりのチャットのアドレスを戻しました" in t and URL not in t, t
+        assert "今日の番号" in t and Q.js("()=>!!store.d.ui.plan") and Q.js("()=>store.d.ui.mode") == "output"
+        assert len(D.log) == n  # 戻すときは読むだけ
+        # もう入れてあるアドレスは、控えで書きかえない
+        Q.js("()=>setKaoriUrl('https://claude.ai/chat/MINE')"); Q.js("()=>driveRestoreKeep()"); Q.pg.wait_for_timeout(300)
+        assert Q.js("()=>kaoriUrl()").endswith("/MINE")
+    finally:
+        Q.close()
+    # いちばん新しい控えの「自動で送らない」「インプット」も戻る
+    del D.f[D.named("denken3-端末の控え_dPAD")[0]["id"]]
+    R = Page(P.browser)
+    try:
+        _use(R, D); R.open("#/"); R.js("()=>driveRestoreUi([{autoSend:false,mode:'input'}])")
+        assert R.js("()=>[store.d.ui.autoSend, store.d.ui.mode]") == [False, "input"]
+    finally:
+        R.close()
+    # 控えが共有されていたら、アドレスを抜く。初めて作った控えが共有を引きついだときも
+    D.named("denken3-端末の控え_")[0]["shared"] = True
+    P.js("()=>{ drive.keepLast=''; driveSaveKeep(); }"); P.pg.wait_for_timeout(400)
+    assert "kaoriUrl" not in keep()["ui"]
+    del D.f[D.named("denken3-端末の控え_")[0]["id"]]
+    put = D.put
+    D.put = lambda name, body, **kw: put(name, body, shared=True, **kw)
+    P.js("()=>{ drive.keepLast=''; driveSaveKeep(); }"); P.pg.wait_for_timeout(500)
+    assert "kaoriUrl" not in keep()["ui"] and keep()["ui"]["orderText"] == "T001"
 
 
 # ---------------- 画面がひととおり開くか ----------------
